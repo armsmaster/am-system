@@ -47,7 +47,9 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
     ports:
-      - "127.0.0.1:5432:5432"
+      # Порты служебных сервисов — только 127.0.0.1; на общей машине, если порт занят
+      # соседом, задайте свой в .env (решение 177).
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     restart: unless-stopped
     logging: *logging
     healthcheck:
@@ -84,7 +86,7 @@ services:
     volumes:
       - redis-data:/data
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -141,10 +143,11 @@ services:
     volumes:
       - ./infra/traefik:/etc/traefik:ro
     ports:
-      # На ВМ шлюз слушает только 127.0.0.1: снаружи — HTTPS через tls. Docker публикует
-      # порты в обход ufw, поэтому закрываем адресом, а не файрволом.
+      # На ВМ шлюз слушает только 127.0.0.1: снаружи — HTTPS через tls или общий прокси
+      # машины (решение 177). Docker публикует порты в обход ufw, поэтому закрываем
+      # адресом, а не файрволом.
       - "${GATEWAY_BIND:-0.0.0.0}:${GATEWAY_PORT:-8080}:80"
-      - "127.0.0.1:8081:8080"  # панель Traefik
+      - "127.0.0.1:${TRAEFIK_DASHBOARD_PORT:-8081}:8080"  # панель Traefik
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
@@ -337,7 +340,8 @@ services:
       dockerfile: packages/mfe-limits/Dockerfile
 
   # HTTPS на ВМ: Caddy получает сертификат Let's Encrypt для DOMAIN и проксирует
-  # на шлюз. Включается профилем tls (COMPOSE_PROFILES=tls в .env).
+  # на шлюз. Включается профилем tls (COMPOSE_PROFILES=tls в .env). Только для ВМ,
+  # где am-system одна; за общим прокси машины профиль не включать (решение 177).
   tls:
     restart: unless-stopped
     logging: *logging

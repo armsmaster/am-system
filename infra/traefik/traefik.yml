@@ -3,8 +3,10 @@
 entryPoints:
   web:
     address: ":80"
-    # На ВМ перед шлюзом — Caddy с HTTPS: его X-Forwarded-Proto и адрес клиента
-    # доходят до Keycloak и сервисов. Доверяем только внутренним сетям Docker.
+    # На ВМ перед шлюзом — Caddy из профиля tls или общий прокси машины (решение 177):
+    # их X-Forwarded-Proto и адрес клиента доходят до Keycloak и сервисов. Общий прокси
+    # приходит на 127.0.0.1:<порт>, а в контейнер — с адреса сети Docker.
+    # Доверяем только 127.0.0.1 и внутренним сетям Docker.
     forwardedHeaders:
       trustedIPs: ["127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
@@ -15,7 +17,7 @@ providers:
 
 api:
   dashboard: true
-  insecure: true  # панель только на 127.0.0.1:8081, см. compose.yaml
+  insecure: true  # панель только на 127.0.0.1 (TRAEFIK_DASHBOARD_PORT), см. compose.yaml
 
 ping: {}
 

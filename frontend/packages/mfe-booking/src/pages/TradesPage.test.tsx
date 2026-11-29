@@ -81,11 +81,13 @@ describe('TradesPage', () => {
   it('opens an old day address as a custom period', async () => {
     const api = fakeApi();
     api.trades.mockResolvedValue([]);
-    renderBooking(api, '/booking?portfolio=p-fund&date=2026-11-27');
+    // Не вчера и не сегодня: эти дни открываются готовыми периодами.
+    const old = shiftDay(moscowToday(), -10);
+    renderBooking(api, `/booking?portfolio=p-fund&date=${old}`);
 
     expect(await screen.findByText('Сделок за этот период нет.')).toBeInTheDocument();
-    expect(api.trades).toHaveBeenCalledWith('p-fund', '2026-11-27', '2026-11-27');
-    expect(screen.getByLabelText('С даты')).toHaveValue('2026-11-27');
+    expect(api.trades).toHaveBeenCalledWith('p-fund', old, old);
+    expect(screen.getByLabelText('С даты')).toHaveValue(old);
   });
 
   it('says when there are no trades today', async () => {

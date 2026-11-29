@@ -18,8 +18,9 @@ coverage/
 .__mf__temp/
 @mf-types/
 
-# Локальные настройки окружения
+# Локальные настройки окружения; копии .env от scripts/vm_proxy.py — с теми же секретами
 .env
+.env.bak-*
 
 # Realm для ВМ с настоящими секретами — собирает scripts/vm_config.py
 infra/keycloak/realm-vm/

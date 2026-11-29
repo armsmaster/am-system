@@ -154,3 +154,80 @@ def test_command_line(
     assert "Вход в приложение: admin" in capsys.readouterr().out
     assert vm.main(["--domain", "am.example.ru", "--email", "ops@example.ru"]) == 1
     assert "Ошибка: Уже есть" in capsys.readouterr().err
+
+
+def test_external_proxy_leaves_https_to_the_machine(root: Path) -> None:
+    """Общий прокси (решение 177): ни своего Caddy, ни его настроек, шлюз — на своём порту."""
+    vm.build(
+        "am.example.ru",
+        "ops@example.ru",
+        root,
+        force=False,
+        today=date(2026, 11, 28),
+        proxy="external",
+        port=8090,
+    )
+
+    values = env(root)
+    assert not {"COMPOSE_PROFILES", "DOMAIN", "ACME_EMAIL"} & set(values)
+    assert {
+        k: values[k] for k in ("PUBLIC_URL", "GATEWAY_BIND", "GATEWAY_PORT", "KEYCLOAK_MODE")
+    } == {
+        "PUBLIC_URL": "https://am.example.ru",
+        "GATEWAY_BIND": "127.0.0.1",
+        "GATEWAY_PORT": "8090",
+        "KEYCLOAK_MODE": "start",
+    }
+    text = (root / ".env").read_text(encoding="utf-8")
+    assert "# HTTPS — общий прокси машины: сайт am.example.ru → 127.0.0.1:8090." in text
+    # Realm — тот же, что во встроенном режиме: режим меняет только .env.
+    realm = json.loads((root / vm.VM_REALM_DIR / "am-realm.json").read_text(encoding="utf-8"))
+    assert realm["sslRequired"] == "external"
+    admin = next(u for u in realm["users"] if u["username"] == "admin")
+    assert admin["email"] == "ops@example.ru"
+
+
+def test_builtin_writes_the_default_gateway_port(root: Path) -> None:
+    vm.build("am.example.ru", "ops@example.ru", root, force=False, today=date(2026, 11, 28))
+
+    assert env(root)["GATEWAY_PORT"] == "8080"
+
+
+@pytest.mark.parametrize("port", [80, 1023, 65536])
+def test_gateway_port_out_of_range(root: Path, port: int) -> None:
+    with pytest.raises(vm.ConfigError, match="Порт шлюза — число от 1024 до 65535"):
+        vm.build(
+            "am.example.ru",
+            "ops@example.ru",
+            root,
+            force=False,
+            today=date(2026, 11, 28),
+            port=port,
+        )
+    assert not (root / ".env").exists()
+
+
+def test_unknown_proxy_mode(root: Path) -> None:
+    with pytest.raises(vm.ConfigError, match="Режим HTTPS"):
+        vm.build(
+            "am.example.ru",
+            "ops@example.ru",
+            root,
+            force=False,
+            today=date(2026, 11, 28),
+            proxy="nginx",
+        )
+
+
+def test_command_line_for_external_proxy(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(vm, "ROOT", root)
+    args = ["--domain", "AM.example.ru", "--email", "ops@example.ru", "--proxy", "external"]
+
+    assert vm.main([*args, "--gateway-port", "8090"]) == 0
+    out = capsys.readouterr().out
+    assert "На общем прокси машины пропишите: am.example.ru → 127.0.0.1:8090" in out
+    assert env(root)["GATEWAY_PORT"] == "8090"
+    assert vm.main([*args, "--gateway-port", "443", "--force"]) == 1
+    assert "Ошибка: Порт шлюза" in capsys.readouterr().err
