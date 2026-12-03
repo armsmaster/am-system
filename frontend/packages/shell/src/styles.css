@@ -4195,3 +4195,321 @@ button.primary.danger-button {
 .operation-card .facts {
   margin-bottom: 14px;
 }
+
+/* --- Фоновые задачи (решение 179) ---------------------------------------------- */
+
+.jobs-lead {
+  max-width: 80ch;
+  margin: -4px 0 12px;
+}
+
+.jobs-updated {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile.tile-danger {
+  border-color: transparent;
+  background: var(--danger-bg);
+}
+
+.tile.tile-danger dt,
+.tile.tile-danger dd {
+  color: var(--danger-text);
+}
+
+.tile.tile-warning {
+  border-color: transparent;
+  background: var(--warning-bg);
+}
+
+.tile.tile-warning dt,
+.tile.tile-warning dd {
+  color: var(--warning-text);
+}
+
+/* Цвет состояния задачи: точка на карточке, полоска слева, пилюля итога. */
+.health-ok,
+.health-idle {
+  --health: var(--ok);
+}
+
+.health-running {
+  --health: var(--accent);
+}
+
+.health-partial,
+.health-interrupted {
+  --health: #d97706;
+}
+
+.health-failed,
+.health-silent {
+  --health: #dc2626;
+}
+
+.job-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+  margin-bottom: 24px;
+}
+
+.job-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 12px 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  transition:
+    box-shadow 0.15s,
+    border-color 0.15s,
+    transform 0.15s;
+}
+
+.job-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--health);
+}
+
+.job-card:hover:not(:disabled) {
+  border-color: var(--border);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+.job-card[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.job-card > span {
+  display: block;
+}
+
+.job-card > .job-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.job-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--health);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--health) 18%, transparent);
+}
+
+.health-running .job-dot {
+  animation: job-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes job-pulse {
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--health) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .health-running .job-dot {
+    animation: none;
+  }
+
+  .job-card {
+    transition: none;
+  }
+}
+
+.job-title {
+  flex: 1;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.job-service {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.job-schedule {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.job-card > .job-last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-result {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Запуски за сутки полоской: зелёное — успешные, жёлтое — частично, красное — ошибки. */
+.job-card > .day-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--hover);
+}
+
+.job-card > .day-bar > span {
+  flex-basis: 0;
+  min-width: 4px;
+}
+
+.day-ok {
+  background: var(--ok);
+}
+
+.day-partial {
+  background: #f59e0b;
+}
+
+.day-failed {
+  background: #dc2626;
+}
+
+.job-card > .job-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Итог запуска пилюлей — цвет по смыслу, как у статусов сделок. */
+.pill.run-ok,
+.pill.run-idle {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.pill.run-running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pill.run-partial,
+.pill.run-interrupted {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.pill.run-failed,
+.pill.run-silent {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.runs-title {
+  margin: 8px 0 10px;
+  font-size: 18px;
+}
+
+.runs-toolbar select {
+  max-width: 320px;
+}
+
+.jobs-page > .filter-chips {
+  margin-bottom: 12px;
+}
+
+.runs-table td {
+  font-size: 13px;
+}
+
+.runs-table .num-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-table td.num {
+  white-space: nowrap;
+}
+
+.run-brief {
+  max-width: 420px;
+  color: var(--muted);
+}
+
+.run-error-line {
+  overflow: hidden;
+  color: var(--danger-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-empty {
+  padding: 24px 0;
+  text-align: center;
+}
+
+.run-details .facts {
+  margin: 12px 0 16px;
+}
+
+.run-details h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.run-errors {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-errors li {
+  padding: 6px 10px;
+  border-left: 3px solid #dc2626;
+  border-radius: 4px;
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.run-errors li + li {
+  margin-top: 4px;
+}
+
+@media (max-width: 640px) {
+  .job-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .runs-table th:nth-child(4),
+  .runs-table td:nth-child(4),
+  .runs-table th:nth-child(6),
+  .runs-table td:nth-child(6) {
+    display: none;
+  }
+}

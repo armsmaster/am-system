@@ -94,6 +94,14 @@ export const SECTIONS: readonly Section[] = [
     group: 'management',
     visible: (a) => a.admin,
   },
+  {
+    path: '/jobs',
+    label: 'Фоновые задачи',
+    description: 'Загрузки, сверки, пересчёты',
+    icon: 'pulse',
+    group: 'management',
+    visible: (a) => a.admin,
+  },
 ];
 
 /** Раздел, в котором открыт адрес; null — главная или неизвестная страница. */

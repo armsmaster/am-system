@@ -601,6 +601,7 @@ class SyncStats:
     checked: int
     changed: int
     failed: int
+    errors: tuple[str, ...] = ()  # что ответил ISS по бумагам с ошибкой
 
 
 async def sync_all(
@@ -614,13 +615,15 @@ async def sync_all(
     async with database.session() as session:
         ids = await Repository(session).all_ids()
     changed = failed = 0
+    errors: list[str] = []
     for instrument_id in ids:
         async with database.session() as session:
             try:
                 changed += await Commands(session, actor, clock=clock).sync(instrument_id, iss)
-            except IssError:
+            except IssError as exc:
                 failed += 1
-    return SyncStats(checked=len(ids), changed=changed, failed=failed)
+                errors.append(str(exc))
+    return SyncStats(checked=len(ids), changed=changed, failed=failed, errors=tuple(errors))
 
 
 def _lower_first(label: str) -> str:

@@ -43,6 +43,8 @@ describe('ReconciliationPage', () => {
   it('accepts a discrepancy with a comment', async () => {
     const api = await openDay();
     const account = screen.getByRole('region', { name: 'OPIF1-BROKER' });
+    // Сколько раз день уже загрузился, зависит от сегодняшней даты: 02.12 бывает днём по умолчанию.
+    const loads = api.day.mock.calls.length;
 
     await userEvent.click(within(account).getAllByRole('button', { name: 'Принять' })[0]!);
     const form = screen.getByRole('form', { name: 'Принять расхождение' });
@@ -58,7 +60,7 @@ describe('ReconciliationPage', () => {
       comment: 'Купон ОФЗ 26238 брокер зачислит 03.12',
     });
     expect(screen.queryByRole('form', { name: 'Принять расхождение' })).not.toBeInTheDocument();
-    expect(api.day).toHaveBeenCalledTimes(3);
+    expect(api.day).toHaveBeenCalledTimes(loads + 1);
   });
 
   it('keeps the form when the service refuses and can be cancelled', async () => {
@@ -240,9 +242,10 @@ describe('ReconciliationPage', () => {
     await openDay(api);
 
     expect(screen.getByText('Фонд закрыт по 01.12.2026. Следующий к закрытию — 02.12.2026.')).toBeInTheDocument();
+    const loads = api.day.mock.calls.length;
     await userEvent.click(screen.getByRole('button', { name: 'Закрыть 02.12.2026' }));
     expect(api.close).toHaveBeenCalledWith('p-fund', '2026-12-02');
-    expect(api.day).toHaveBeenCalledTimes(3);
+    expect(api.day).toHaveBeenCalledTimes(loads + 1);
   });
 
   it('does not close a day with discrepancies or out of order', async () => {

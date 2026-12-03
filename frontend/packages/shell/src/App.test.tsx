@@ -24,6 +24,7 @@ const remote = (name: string) => () =>
 const loaders: Loaders = {
   admin: remote('admin'),
   audit: remote('audit'),
+  jobs: remote('jobs'),
   refdata: remote('refdata'),
   marketdata: remote('marketdata'),
   booking: remote('booking'),
@@ -68,6 +69,7 @@ describe('App', () => {
   it.each([
     ['/admin', 'Администрирование'],
     ['/audit', 'Журнал'],
+    ['/jobs', 'Фоновые задачи'],
   ])('mounts the %s microfrontend for an admin', async (path, link) => {
     renderAt(path);
 
@@ -147,11 +149,12 @@ describe('App', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('трейдингу и сопровождению');
   });
 
-  it.each(['/admin', '/audit'])('hides %s from everyone else', (path) => {
+  it.each(['/admin', '/audit', '/jobs'])('hides %s from everyone else', (path) => {
     renderAt(path, fakeSession('trading'));
 
     expect(screen.queryByRole('link', { name: 'Администрирование' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Журнал' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Фоновые задачи' })).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('только администратору');
   });
 

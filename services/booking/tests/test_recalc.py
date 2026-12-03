@@ -16,8 +16,9 @@ from am_common.app import Resources
 from am_common.clock import MOSCOW
 from am_common.db import Database
 from am_common.events import SYSTEM_ACTOR, Event, stream_name
+from am_common.jobs import Tally
 from am_common.testing import TokenFactory
-from booking.db import day_snapshot, recalc_queue
+from booking.db import day_snapshot, jobs, recalc_queue
 from booking.recalc import (
     MarketEvents,
     extend_to_today,
@@ -87,6 +88,60 @@ async def test_failed_recalc_is_retried(
     world.down.clear()
     assert await run(resources) == FUND
     assert await queue(resources) == {}
+
+
+async def test_recalc_counts_funds_and_failures(
+    client: TestClient, tokens: TokenFactory, resources: Resources, world: World
+) -> None:
+    enter(client, tokens)
+    database, refdata = resources.require_database(), refdata_client(resources)
+    failed, done = Tally(), Tally()
+
+    world.down.add("refdata")
+    await recalc_once(database, refdata, NOW, STALE, run=failed)
+    world.down.clear()
+    await recalc_once(database, refdata, NOW, STALE, run=done)
+
+    assert (failed.done, failed.failed) == (0, 1)
+    assert failed.errors[0].startswith(f"фонд {FUND} с 27.11.2026: ")
+    assert (done.done, done.failed, done.errors) == (1, 0, [])
+
+
+async def journal(resources: Resources) -> list[Any]:
+    async with resources.require_database().session() as session:
+        return list(await session.execute(select(jobs.run).where(jobs.run.c.status != "running")))
+
+
+async def test_recalc_worker_writes_the_job_log(
+    client: TestClient, tokens: TokenFactory, resources: Resources, settings: BookingSettings
+) -> None:
+    enter(client, tokens)
+    quick = settings.model_copy(update={"recalc_seconds": 0.05})
+    task = asyncio.ensure_future(recalc_worker(quick, clock=lambda: NOW)(resources))
+    for _ in range(100):
+        if await journal(resources):
+            break
+        await asyncio.sleep(0.05)
+    # Ещё пара шагов: очередь пуста — новых запусков нет.
+    await asyncio.sleep(0.2)
+    task.cancel()
+
+    [run] = await journal(resources)
+    assert (run.job, run.status, run.done, run.failed, run.note) == (
+        "recalc",
+        "ok",
+        1,
+        0,
+        "новый день: фондов в очереди — 0",
+    )
+    admin = {"Authorization": f"Bearer {tokens.issue(roles=['admin'])}"}
+    [job] = client.get("/jobs", headers=admin).json()
+    assert (job["id"], job["schedule"], job["measure"], job["last"]["done"]) == (
+        "recalc",
+        "очередь проверяется каждые 2 сек",
+        "фонды",
+        1,
+    )
 
 
 async def test_claimed_fund_waits_for_the_claim(
@@ -272,8 +327,9 @@ async def test_recalc_worker_survives_database_errors(
             Resources(settings=quick, http=resources.http, database=broken, redis=None)
         )
     )
-    await asyncio.sleep(0.5)
+    # Шаг при недоступной базе — до трёх ожиданий соединения: отметка, работа, журнал.
+    await asyncio.sleep(1)
     assert not task.done()
     task.cancel()
     await broken.dispose()
-    assert "will retry" in caplog.text
+    assert "job recalc failed, will retry" in caplog.text

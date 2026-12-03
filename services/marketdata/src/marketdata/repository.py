@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Row, Table, func, or_, select, update
+from sqlalchemy import Row, Table, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -331,7 +331,10 @@ class Repository:
             )
             .on_conflict_do_nothing(
                 index_elements=[bar.c.instrument_id, bar.c.timeframe, bar.c.start_at],
-                index_where=bar.c.source == ISS_BARS,
+                # Условие индекса — текстом, как в самом индексе. С параметром ($n) Postgres
+                # находит индекс, пока подставляет значение, а через пять запросов переходит
+                # на общий план — и запись падает: «no unique constraint matching ON CONFLICT».
+                index_where=text(f"source = '{ISS_BARS}'"),
             )
             .returning(bar.c.id)
         )

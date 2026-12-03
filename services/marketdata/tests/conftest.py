@@ -181,8 +181,12 @@ class World:
         elif match := re.fullmatch(
             r"/iss/engines/stock/markets/\w+/boards/\w+/securities/(\w+)/candles\.json", path
         ):
-            # Свечей пая в записанных ответах нет — ISS ответит ошибкой.
-            name = f"candles_{match[1]}_{request.url.params['start']}.json"
+            # Свечей пая в записанных ответах нет — ISS ответит ошибкой. Минутные свечи
+            # (candles1_…) собраны из часовых: в каждом часе — минуты :05, :20, :35 и :50
+            # по цене открытия, максимума, минимума и закрытия часа.
+            interval = request.url.params["interval"]
+            prefix = "candles" if interval == "60" else f"candles{interval}"
+            name = f"{prefix}_{match[1]}_{request.url.params['start']}.json"
         else:
             return httpx2.Response(404)
         file = FIXTURES / name

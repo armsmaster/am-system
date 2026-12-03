@@ -53,6 +53,7 @@ export function registerMicrofrontends(): void {
 
 export const loadAdmin: MicrofrontendLoader = () => load('mfe_admin/App');
 export const loadAudit: MicrofrontendLoader = () => load('mfe_audit/App');
+export const loadJobs: MicrofrontendLoader = () => load('mfe_audit/Jobs');
 export const loadRefdata: MicrofrontendLoader = () => load('mfe_refdata/App');
 export const loadMarketdata: MicrofrontendLoader = () => load('mfe_marketdata/App');
 export const loadBooking: MicrofrontendLoader = () => load('mfe_booking/App');

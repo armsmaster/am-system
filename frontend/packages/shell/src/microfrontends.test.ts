@@ -10,6 +10,7 @@ vi.mock('@module-federation/enhanced/runtime', () => runtime);
 const {
   loadAdmin,
   loadAudit,
+  loadJobs,
   loadMarketdata,
   loadBooking,
   loadLimits,
@@ -77,6 +78,7 @@ describe('loading', () => {
 
     expect(await loadAdmin()).toBe(module);
     expect(await loadAudit()).toBe(module);
+    expect(await loadJobs()).toBe(module);
     expect(await loadRefdata()).toBe(module);
     expect(await loadMarketdata()).toBe(module);
     expect(await loadBooking()).toBe(module);
@@ -85,6 +87,7 @@ describe('loading', () => {
     expect(runtime.loadRemote.mock.calls).toEqual([
       ['mfe_admin/App'],
       ['mfe_audit/App'],
+      ['mfe_audit/Jobs'],
       ['mfe_refdata/App'],
       ['mfe_marketdata/App'],
       ['mfe_booking/App'],

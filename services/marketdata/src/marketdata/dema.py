@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from am_common.clock import MOSCOW
+
 
 @dataclass(frozen=True, slots=True)
 class Bar:
@@ -52,12 +54,21 @@ class DemaPoint:
     ema_of_ema: Decimal  # E2
 
 
-# DEMA по умолчанию (решение 154): часовые свечи ISS, период полураспада 4 часа.
-DEFAULT_TIMEFRAME = 60
+# DEMA по умолчанию (решения 154 и 178): период полураспада 4 часа. Бары — 15-минутные,
+# из минутных свечей ISS: DEMA обновляется каждые 15 минут. До 03.12.2026 по умолчанию
+# были часовые свечи ISS — оценки прошлых дней считаются по ним, как и считались.
+HOURLY = 60
+QUARTER = 15
+QUARTER_SINCE = datetime(2026, 12, 3, tzinfo=MOSCOW)
 DEFAULT_HALF_LIFE = Decimal(240)
 # Окно расчёта (решение 155): бары общей длиной в 30 периодов полураспада —
 # вклад более старых меньше 2^-30.
 WINDOW_HALF_LIVES = 30
+
+
+def default_timeframe(at: datetime) -> int:
+    """Длина бара DEMA по умолчанию на момент ``at``: 15 минут, до 03.12.2026 — час."""
+    return QUARTER if at >= QUARTER_SINCE else HOURLY
 
 
 def window(timeframe: int, half_lives: Sequence[HalfLife]) -> int:

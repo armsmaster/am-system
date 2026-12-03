@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from am_common.clock import MOSCOW
-from marketdata.dema import Bar, HalfLife, alpha, dema, window
+from marketdata.dema import Bar, HalfLife, alpha, default_timeframe, dema, window
 
 START = datetime(2026, 10, 27, 10, 0, tzinfo=MOSCOW)
 H60 = HalfLife(since=START, minutes=Decimal(60))
@@ -123,3 +123,10 @@ def test_window_covers_thirty_longest_half_lives() -> None:
         )
         == 360
     )
+
+
+def test_default_bars_are_quarter_hours_since_december_3() -> None:
+    """Решение 178: по умолчанию DEMA — по 15-минутным барам, но оценки прошлых дней
+    остаются по часовым свечам, как их и считали."""
+    assert default_timeframe(datetime(2026, 12, 2, 23, 59, tzinfo=MOSCOW)) == 60
+    assert default_timeframe(datetime(2026, 12, 3, tzinfo=MOSCOW)) == 15

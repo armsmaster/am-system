@@ -8,11 +8,12 @@ from fastapi import FastAPI
 
 from am_common.app import create_app
 from am_common.clock import moscow_now
+from am_common.jobs import jobs_router
 from am_common.logs import configure_logging
 from am_common.outbox import relay_worker
 from booking.api import install_error_handlers, router
-from booking.db import outbox
-from booking.recalc import market_consumer, recalc_worker
+from booking.db import jobs, outbox
+from booking.recalc import job_catalog, market_consumer, recalc_worker
 from booking.settings import BookingSettings
 
 
@@ -29,7 +30,7 @@ def build_app(
     )
     app = create_app(
         settings,
-        routers=[router],
+        routers=[router, jobs_router(jobs, job_catalog(settings))],
         workers=[relay_worker(outbox), *background],
         title="Booking service",
         http_transport=http_transport,

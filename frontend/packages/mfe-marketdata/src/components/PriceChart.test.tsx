@@ -21,6 +21,7 @@ vi.mock('lightweight-charts', () => ({
   CandlestickSeries: 'candles',
   CrosshairMode: { Magnet: 1 },
   LineStyle: { Solid: 0, Dotted: 1, Dashed: 2 },
+  LineType: { Simple: 0, WithSteps: 1 },
   createChart: (_element: unknown, options: Record<string, unknown>) => {
     charts.created.push(options);
     return {
@@ -103,7 +104,7 @@ describe('PriceChart', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Последняя' }));
     await userEvent.click(screen.getByRole('button', { name: 'VWAP' }));
 
-    // Бары — снизу, дальше линии в постоянном порядке: последняя, bid и ask пунктиром, DEMA.
+    // Бары — снизу, дальше линии в постоянном порядке: последняя, bid и ask, DEMA.
     expect(drawn().slice(-5)).toEqual([
       ['candles', 1],
       ['line', 1],
@@ -111,8 +112,32 @@ describe('PriceChart', () => {
       ['line', 0],
       ['line', 1],
     ]);
-    expect(charts.added.slice(-4).map((s) => s.options.lineStyle)).toEqual([0, 2, 2, 0]);
+    // Bid и ask — ступеньками своих цветов, DEMA — толще остальных.
+    expect(charts.added.slice(-4).map((s) => [s.options.lineType, s.options.lineWidth])).toEqual([
+      [undefined, 1],
+      [1, 1],
+      [1, 1],
+      [undefined, 2],
+    ]);
+    const [bid, ask] = charts.added.slice(-3, -1).map((s) => String(s.options.color));
+    expect([bid, ask]).toEqual([expect.stringContaining('16, 185, 129'), expect.stringContaining('244, 63, 94')]);
     expect(screen.getByRole('button', { name: 'VWAP' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('draws VWAP as a plain line over the bars', async () => {
+    render(<PriceChart series={series()} rule={RULE} />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Бары' }));
+
+    // Заливка закрашивала бы тела свечей: со свечами VWAP — линия с последним значением.
+    expect(drawn().slice(-3)).toEqual([
+      ['candles', 1],
+      ['line', 2],
+      ['line', 1],
+    ]);
+    expect(charts.added.at(-2)!.options).toEqual(
+      expect.objectContaining({ color: '#3b82f6', lineWidth: 2, lastValueVisible: true }),
+    );
   });
 
   it('takes the colours of the theme', () => {

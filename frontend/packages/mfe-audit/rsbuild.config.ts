@@ -9,7 +9,8 @@ export default defineConfig(({ envMode }) => ({
     pluginReact(),
     pluginModuleFederation({
       name: 'mfe_audit',
-      exposes: { './App': './src/App.tsx' },
+      // Журнал действий и монитор фоновых задач (решение 179) — разделы shell.
+      exposes: { './App': './src/App.tsx', './Jobs': './src/Jobs.tsx' },
       shared: sharedDependencies,
       dts: false,
     }),

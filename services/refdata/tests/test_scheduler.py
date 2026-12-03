@@ -10,14 +10,16 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from am_common.app import Resources
 from am_common.clock import MOSCOW
 from am_common.db import Database
 from am_common.events import Actor
+from am_common.testing import TokenFactory
 from refdata.commands import Commands
-from refdata.db import sync_run
+from refdata.db import jobs, sync_run
 from refdata.iss import IssClient
 from refdata.repository import Repository
 from refdata.scheduler import daily_sync_worker, run_daily_sync_if_due
@@ -166,7 +168,55 @@ async def test_worker_keeps_running_after_errors(
         assert not task.done()
         task.cancel()
     await broken.dispose()
-    assert "daily ISS sync failed" in caplog.text
+    assert "job iss_sync failed, will retry" in caplog.text
+
+
+async def journal(resources: Resources) -> list[Any]:
+    async with resources.require_database().session() as session:
+        return list(await session.execute(select(jobs.run).where(jobs.run.c.status != "running")))
+
+
+async def test_daily_sync_is_written_to_the_job_log(
+    resources: Resources, settings: RefdataSettings, iss: FakeIss
+) -> None:
+    await load(resources, "SU26238RMFS4", "LQDT")
+    iss.down = True
+    quick = settings.model_copy(update={"sync_check_seconds": 0.05})
+    task = asyncio.ensure_future(daily_sync_worker(quick, clock=lambda: MORNING)(resources))
+    for _ in range(100):
+        if await journal(resources):
+            break
+        await asyncio.sleep(0.05)
+    # Ещё пара проверок: сегодняшняя сверка уже взята — новых запусков нет.
+    await asyncio.sleep(0.2)
+    task.cancel()
+
+    [run] = await journal(resources)
+    assert (run.job, run.status, run.done, run.failed, run.note) == (
+        "iss_sync",
+        "failed",
+        0,
+        2,
+        "новых версий: 0",
+    )
+    assert len(run.error.splitlines()) == 2
+    async with resources.require_database().session() as session:
+        assert [r.job for r in await session.execute(select(jobs.check))] == ["iss_sync"]
+
+
+def test_job_log_is_for_the_administrator(client: TestClient, tokens: TokenFactory) -> None:
+    admin = {"Authorization": f"Bearer {tokens.issue(roles=['admin'])}"}
+    trader = {"Authorization": f"Bearer {tokens.issue(roles=['trading'])}"}
+
+    [job] = client.get("/jobs", headers=admin).json()
+
+    assert (job["id"], job["title"], job["schedule"], job["measure"]) == (
+        "iss_sync",
+        "Сверка справочника с ISS",
+        "ежедневно после 06:00, проверка каждый час",
+        "бумаги",
+    )
+    assert client.get("/jobs/runs", headers=trader).status_code == 403
 
 
 async def test_concurrent_load_returns_the_existing_bond(

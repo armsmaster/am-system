@@ -8,11 +8,12 @@ from fastapi import FastAPI
 
 from am_common.app import create_app
 from am_common.clock import moscow_now
+from am_common.jobs import jobs_router
 from am_common.logs import configure_logging
 from am_common.outbox import relay_worker
 from refdata.api import install_error_handlers, router
-from refdata.db import outbox
-from refdata.scheduler import daily_sync_worker
+from refdata.db import jobs, outbox
+from refdata.scheduler import daily_sync_worker, job_catalog
 from refdata.settings import RefdataSettings
 
 
@@ -26,7 +27,7 @@ def build_app(
     settings = settings or RefdataSettings()
     app = create_app(
         settings,
-        routers=[router],
+        routers=[router, jobs_router(jobs, job_catalog(settings))],
         workers=[relay_worker(outbox), daily_sync_worker(settings)],
         title="Reference data service",
         http_transport=http_transport,

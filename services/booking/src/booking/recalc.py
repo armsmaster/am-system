@@ -11,6 +11,8 @@
 дня, НКД на T+1, номинал — за весь пересчитываемый период одним запросом
 на бумагу. В начале нового дня вчерашний день пересчитывается по ценам закрытия;
 цены за прошлые дни, пришедшие позже, ставят фонды в очередь событием.
+
+Пересчёты пишутся в журнал задач (решение 179): сколько фондов пересчитано, где ошибка.
 """
 
 from __future__ import annotations
@@ -32,12 +34,14 @@ from am_common.clock import MOSCOW, moscow_now
 from am_common.consumer import StreamConsumer
 from am_common.db import Database
 from am_common.events import Event, stream_name
+from am_common.jobs import Job, JobLog, Tally, every
 from booking.clients import (
     MarketdataClient,
     RefdataClient,
     ServiceUnavailableError,
     service_token,
 )
+from booking.db import jobs
 from booking.repository import Claim, Repository, Snapshot
 from booking.roll import (
     Contribution,
@@ -81,25 +85,31 @@ async def recalc_once(
     stale: timedelta,
     *,
     marketdata: MarketdataClient | None = None,
+    run: Tally | None = None,
 ) -> UUID | None:
     """Пересчитывает один фонд из очереди; None — очередь пуста.
 
     ``marketdata`` — откуда брать отметки для оценки; без него ролл ведёт только позиции.
     """
+    run = run or Tally()
     async with database.session() as session, session.begin():
         claim = await Repository(session).claim(now, stale)
     if claim is None:
         return None
+    await run.begin()
     try:
         await recompute(database, refdata, claim, now, marketdata=marketdata)
     except (ServiceUnavailableError, SQLAlchemyError) as exc:
         # Захват снимаем сразу: следующая попытка не ждёт срока захвата.
         logger.warning("recalc of %s failed, will retry: %s", claim.fund_id, exc)
+        run.add(failed=1)
+        run.error(f"фонд {claim.fund_id} с {claim.since:%d.%m.%Y}: {exc}")
         async with database.session() as session, session.begin():
             await Repository(session).release(claim.fund_id)
         return None
     async with database.session() as session, session.begin():
         await Repository(session).finish(claim)
+    run.add(done=1)
     return claim.fund_id
 
 
@@ -370,6 +380,19 @@ class MarketEvents:
 _ERRORS = (SQLAlchemyError, OSError)
 
 
+def job_catalog(settings: BookingSettings) -> list[Job]:
+    """Задачи сервиса в журнале."""
+    return [
+        Job(
+            "recalc",
+            "Пересчёт позиций и оценки фондов",
+            f"очередь проверяется {every(settings.recalc_seconds)}",
+            "фонды",
+            check_seconds=settings.recalc_seconds,
+        )
+    ]
+
+
 def recalc_worker(settings: BookingSettings, clock: Callable[[], datetime] = moscow_now) -> Worker:
     async def recalc(resources: Resources) -> None:
         database = resources.require_database()
@@ -377,16 +400,23 @@ def recalc_worker(settings: BookingSettings, clock: Callable[[], datetime] = mos
         marketdata = marketdata_client(resources)
         stale = timedelta(seconds=settings.recalc_stale_seconds)
         day: date | None = None
+
+        async def step(run: Tally) -> None:
+            """Новый день — фонды в очередь; затем очередь до конца."""
+            nonlocal day
+            now = clock()
+            if now.astimezone(MOSCOW).date() != day:
+                behind = await extend_to_today(database, now)
+                day = now.astimezone(MOSCOW).date()
+                run.note = f"новый день: фондов в очереди — {behind}"
+            while await recalc_once(
+                database, refdata, clock(), stale, marketdata=marketdata, run=run
+            ):
+                pass
+
+        log = JobLog(database, jobs)
         while True:
-            try:
-                now = clock()
-                if now.astimezone(MOSCOW).date() != day:
-                    await extend_to_today(database, now)
-                    day = now.astimezone(MOSCOW).date()
-                while await recalc_once(database, refdata, clock(), stale, marketdata=marketdata):
-                    pass
-            except _ERRORS as exc:
-                logger.warning("recalc failed, will retry: %s", exc)
+            await log.attempt("recalc", step, retry_on=_ERRORS)
             await asyncio.sleep(settings.recalc_seconds)
 
     return recalc

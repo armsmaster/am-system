@@ -6,7 +6,9 @@ import {
   CrosshairMode,
   LineSeries,
   LineStyle,
+  LineType,
   type ISeriesApi,
+  type LineSeriesPartialOptions,
   type SeriesType,
   type UTCTimestamp,
 } from 'lightweight-charts';
@@ -25,11 +27,15 @@ import {
   type Point,
 } from '../chartData';
 
+// Bid и ask — зелёным и красным, как стороны стакана; полупрозрачные, чтобы не спорить с VWAP.
+const BID = 'rgba(16, 185, 129, 0.8)';
+const ASK = 'rgba(244, 63, 94, 0.8)';
+
 // Цвета различимы и на светлой, и на тёмной теме; VWAP — акцентом, как в интерфейсе.
 const COLORS: Readonly<Record<Layer, string>> = {
   vwap: '#3b82f6',
   last: '#8b5cf6',
-  bidask: '#94a3b8',
+  bidask: `linear-gradient(135deg, ${BID} 50%, ${ASK} 50%)`,
   close: '#14b8a6',
   market_price: '#f59e0b',
   admitted_quote: '#ec4899',
@@ -51,7 +57,8 @@ function price(value: number): string {
 
 /**
  * График цен за две недели: VWAP с заливкой, DEMA и ручные цены сразу; bid/ask, другие
- * цены и бары — переключателями. Время — московское.
+ * цены и бары — переключателями. Со свечами VWAP — линия без заливки, bid и ask —
+ * ступеньками. Время — московское.
  */
 export function PriceChart({ series, rule }: { readonly series: Series; readonly rule: Rule }) {
   const available = layers(series);
@@ -115,19 +122,21 @@ function Canvas({
       localization: { locale: 'ru-RU', priceFormatter: price },
     });
     let anchor: ISeriesApi<SeriesType> | null = null;
-    const line = (layer: Layer, points: readonly Point[], style: LineStyle = LineStyle.Solid) => {
+    const line = (color: string, points: readonly Point[], options: LineSeriesPartialOptions = {}) => {
       const added = chart.addSeries(LineSeries, {
-        color: COLORS[layer],
-        lineWidth: layer === 'dema' ? 2 : 1,
-        lineStyle: style,
+        color,
+        lineWidth: 1,
         lastValueVisible: false,
         priceLineVisible: false,
+        crosshairMarkerRadius: 3,
+        ...options,
       });
       added.setData(asTime(points));
       anchor ??= added;
     };
+    const withBars = shown.includes('bars');
 
-    if (shown.includes('bars')) {
+    if (withBars) {
       const bars = chart.addSeries(CandlestickSeries, {
         upColor: '#22c55e',
         downColor: '#ef4444',
@@ -140,7 +149,15 @@ function Canvas({
     }
     // Слои — в постоянном порядке, как бы их ни включали.
     for (const layer of layers(series).filter((l) => shown.includes(l))) {
-      if (layer === 'vwap') {
+      if (layer === 'vwap' && withBars) {
+        // Поверх свечей — линия без заливки: заливка закрашивала бы тела свечей.
+        line(COLORS.vwap, priceLine(series, 'vwap'), {
+          lineWidth: 2,
+          lastValueVisible: true,
+          priceLineVisible: true,
+          priceLineStyle: LineStyle.Dotted,
+        });
+      } else if (layer === 'vwap') {
         // Главная линия — с заливкой и последним значением на оси.
         const area = chart.addSeries(AreaSeries, {
           lineColor: COLORS.vwap,
@@ -152,12 +169,13 @@ function Canvas({
         area.setData(asTime(priceLine(series, 'vwap')));
         anchor = area;
       } else if (layer === 'bidask') {
-        line('bidask', priceLine(series, 'bid'), LineStyle.Dashed);
-        line('bidask', priceLine(series, 'ask'), LineStyle.Dashed);
+        // Котировка держится до следующего снимка — ступенькой, а не наклонной линией.
+        line(BID, priceLine(series, 'bid'), { lineType: LineType.WithSteps });
+        line(ASK, priceLine(series, 'ask'), { lineType: LineType.WithSteps });
       } else if (layer === 'dema') {
-        line('dema', demaLine(series));
+        line(COLORS.dema, demaLine(series), { lineWidth: 2 });
       } else if (layer !== 'bars' && layer !== 'manual') {
-        line(layer, priceLine(series, layer as PriceType));
+        line(COLORS[layer], priceLine(series, layer as PriceType));
       }
     }
     const markers = manualMarkers(series);

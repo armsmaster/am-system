@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from am_common.clock import moscow_now
 from am_common.db import Database
 from am_common.events import SYSTEM_ACTOR, Actor, Event
+from am_common.jobs import Tally
 from am_common.outbox import Outbox
 from marketdata.backfill import SETTLEMENT_UPDATED, announce
 from marketdata.db import accrued_interest, face_value, outbox
@@ -225,8 +226,14 @@ async def poll_intraday(
     return received
 
 
-async def refresh_instruments(database: Database, refdata: RefdataClient) -> int:
-    """Обновляет копию списка бумаг из справочника и узнаёт режим торгов у новых бумаг."""
+async def refresh_instruments(
+    database: Database, refdata: RefdataClient, run: Tally | None = None
+) -> int:
+    """Обновляет копию списка бумаг из справочника и узнаёт режим торгов у новых бумаг.
+
+    В итог работы — сколько новых бумаг получили режим торгов.
+    """
+    run = run or Tally()
     items = await refdata.instruments()
     async with database.session() as session, session.begin():
         await Repository(session).sync_instruments(items)
@@ -236,4 +243,6 @@ async def refresh_instruments(database: Database, refdata: RefdataClient) -> int
         board = await refdata.board(instrument_id)
         async with database.session() as session, session.begin():
             await Repository(session).set_board(instrument_id, board)
+    run.add(done=len(missing))
+    run.note = f"бумаг в справочнике: {len(items)}"
     return len(items)

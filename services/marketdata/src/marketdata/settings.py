@@ -25,7 +25,8 @@ class MarketdataSettings(ServiceSettings):
     intraday_seconds: float = 300.0
     intraday_from: time = time(6, 50)
     intraday_till: time = time(23, 55)
-    # Часовые свечи — раз в 15 минут; по новой бумаге — за 30 дней (решение 153).
+    # Бары ISS — раз в 15 минут: часовые свечи и 15-минутные бары из минутных свечей;
+    # по новой бумаге — за 30 дней (решения 153 и 178).
     candles_seconds: float = 900.0
     candles_backfill_days: int = 30
 

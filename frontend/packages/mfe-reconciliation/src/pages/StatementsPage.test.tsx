@@ -53,11 +53,22 @@ describe('StatementsPage', () => {
     expect(api.statements).toHaveBeenLastCalledWith('a-bank', '2026-12-02');
   });
 
+  it('loads statements of another day', async () => {
+    const api = await openStatements();
+
+    fireEvent.change(screen.getByLabelText('День'), { target: { value: '2026-11-30' } });
+
+    expect(api.statements).toHaveBeenLastCalledWith('a-broker', '2026-11-30');
+    expect(await screen.findByRole('form', { name: 'Ввод выписки' })).toBeInTheDocument();
+  });
+
   it('enters a bank statement by hand', async () => {
     const api = await openStatements();
     const form = await screen.findByRole('form', { name: 'Ввод выписки' });
     const submit = within(form).getByRole('button', { name: 'Ввести выписку' });
     expect(submit).toBeDisabled();
+    // Сколько раз выписки уже загрузились, зависит от сегодняшней даты: 02.12 бывает днём по умолчанию.
+    const loads = api.statements.mock.calls.length;
 
     await userEvent.type(within(form).getByLabelText('Остаток на начало, ₽'), '40 000 000');
     await userEvent.type(within(form).getByLabelText('Остаток на конец, ₽'), '39 979 450');
@@ -85,7 +96,7 @@ describe('StatementsPage', () => {
       ],
     });
     expect(await screen.findByText('Выписка принята.')).toBeInTheDocument();
-    expect(api.statements).toHaveBeenCalledTimes(3);
+    expect(api.statements).toHaveBeenCalledTimes(loads + 1);
   });
 
   it('sends a coupon with its security and a settlement with its trade', async () => {

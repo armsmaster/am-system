@@ -8,15 +8,17 @@ from fastapi import FastAPI
 
 from am_common.app import create_app
 from am_common.clock import moscow_now
+from am_common.jobs import jobs_router
 from am_common.logs import configure_logging
 from am_common.outbox import relay_worker
 from marketdata.api import install_error_handlers, install_feed_limit, router
-from marketdata.db import outbox
+from marketdata.db import jobs, outbox
 from marketdata.scheduler import (
     candles_worker,
     history_worker,
     instruments_worker,
     intraday_worker,
+    job_catalog,
 )
 from marketdata.settings import MarketdataSettings
 
@@ -41,7 +43,7 @@ def build_app(
     )
     app = create_app(
         settings,
-        routers=[router],
+        routers=[router, jobs_router(jobs, job_catalog(settings))],
         workers=[relay_worker(outbox), *background],
         title="Market data service",
         http_transport=http_transport,

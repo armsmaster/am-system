@@ -18,10 +18,10 @@ from marketdata.accrual import CouponPeriod, OnDate, accrued_on, face_value_on
 from marketdata.db import accrued_interest, face_value
 from marketdata.dema import (
     DEFAULT_HALF_LIFE,
-    DEFAULT_TIMEFRAME,
     Bar,
     DemaPoint,
     HalfLife,
+    default_timeframe,
     dema,
     window,
 )
@@ -352,12 +352,13 @@ async def _dema(
 ) -> tuple[list[DemaPoint], str]:
     """DEMA бумаги к моменту ``at`` и источник её баров.
 
-    Таймфрейм и H — из правила оценки, а если в нём их нет, по умолчанию: часовые свечи
-    ISS, H = 240 минут (решение 154). Бары — скрипта или ISS, чьи свежее (решение 155),
-    за окно в 30 периодов полураспада; с ``since`` — все бары с этого момента и окно до него.
+    Таймфрейм и H — из правила оценки, а если в нём их нет, по умолчанию: 15-минутные бары
+    ISS (до 03.12.2026 — часовые свечи), H = 240 минут (решения 154 и 178). Бары — скрипта
+    или ISS, чьи свежее (решение 155), за окно в 30 периодов полураспада; с ``since`` — все
+    бары с этого момента и окно до него.
     """
     if rule.dema_timeframe is None:
-        timeframe = DEFAULT_TIMEFRAME
+        timeframe = default_timeframe(at)
         half_lives = [
             HalfLife(since=datetime.min.replace(tzinfo=MOSCOW), minutes=DEFAULT_HALF_LIFE)
         ]

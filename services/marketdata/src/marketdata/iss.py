@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -85,6 +85,45 @@ class Candle:
     low: Decimal
     close: Decimal
     volume: Decimal | None
+
+
+def bar_start(moment: datetime, minutes: int) -> datetime:
+    """Начало бара длиной ``minutes``, в который попадает ``moment``: от полуночи по Москве
+    бары идут подряд, как и бары скрипта. 15 минут — 10:00, 10:15…; 4 часа — 08:00, 12:00…"""
+    local = moment.astimezone(MOSCOW)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    since_midnight = local.hour * 60 + local.minute
+    return midnight + timedelta(minutes=since_midnight - since_midnight % minutes)
+
+
+def resample(candles: Sequence[Candle], minutes: int) -> list[Candle]:
+    """Свечи короче ``minutes`` — в бары по ``minutes`` минут (решения 178 и 180).
+
+    Бар начинается на границе, кратной ``minutes`` от полуночи по Москве (``bar_start``).
+    Открытие — у первой свечи бара, закрытие — у последней, максимум и минимум — по всем,
+    объём — сумма. ISS отдаёт свечи только за минуты со сделками, по порядку времени.
+    """
+    bars: list[Candle] = []
+    for candle in candles:
+        start = bar_start(candle.start, minutes)
+        if bars and bars[-1].start == start:
+            last = bars[-1]
+            volume = (
+                None
+                if last.volume is None and candle.volume is None
+                else (last.volume or Decimal(0)) + (candle.volume or Decimal(0))
+            )
+            bars[-1] = Candle(
+                start=start,
+                open=last.open,
+                high=max(last.high, candle.high),
+                low=min(last.low, candle.low),
+                close=candle.close,
+                volume=volume,
+            )
+        else:
+            bars.append(replace(candle, start=start))
+    return bars
 
 
 class IssClient:

@@ -28,6 +28,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
+from am_common.jobs import job_tables
 from am_common.outbox import outbox_table
 
 metadata = MetaData()
@@ -215,3 +216,6 @@ candle_poll = Table(
 )
 
 outbox = outbox_table(metadata)
+
+# Журнал фоновых задач сервиса (решение 179).
+jobs = job_tables(metadata)

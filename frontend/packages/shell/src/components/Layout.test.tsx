@@ -44,6 +44,7 @@ describe('Layout', () => {
     ['/', 'Главная'],
     ['/booking/trades/t-1', 'Портфели/Книга'],
     ['/audit', 'Управление/Журнал'],
+    ['/jobs', 'Управление/Фоновые задачи'],
     ['/nowhere', ''],
   ])('says where the user is: %s', (path, where) => {
     renderLayout(path);

@@ -32,12 +32,15 @@ from marketdata.db import (
     quote,
 )
 from marketdata.dema import DEFAULT_HALF_LIFE, HalfLife, dema
-from marketdata.prices import PriceType
+from marketdata.dema import Bar as DemaBar
+from marketdata.iss import Candle
+from marketdata.prices import PriceType, Rule
 from marketdata.queries import price_views
 from marketdata.queries import series as chart_series
 from marketdata.refdata import refdata_client
-from marketdata.repository import InstrumentRecord, Repository
+from marketdata.repository import InstrumentRecord, Repository, RuleRecord
 from marketdata.scheduler import (
+    candle_timeframes,
     candles_worker,
     history_target,
     history_worker,
@@ -389,14 +392,20 @@ async def test_accrued_interest_and_face_value_on_dates(
     )
 
 
-# --- часовые свечи ISS (решения 153–155) -------------------------------------------
+# --- бары ISS: часовые свечи и 15-минутные из минутных (решения 153–155, 178) -------
 
 
-async def iss_bars(resources: Resources, instrument_id: UUID) -> list[datetime]:
+async def iss_bars(
+    resources: Resources, instrument_id: UUID, timeframe: int = 60
+) -> list[datetime]:
     async with resources.require_database().session() as session:
         rows = await session.execute(
             select(bar.c.start_at)
-            .where(bar.c.instrument_id == instrument_id, bar.c.source == "iss")
+            .where(
+                bar.c.instrument_id == instrument_id,
+                bar.c.source == "iss",
+                bar.c.timeframe == timeframe,
+            )
             .order_by(bar.c.start_at)
         )
     return [row.start_at.astimezone(MOSCOW) for row in rows]
@@ -423,21 +432,31 @@ async def test_candles_are_loaded_once_per_slot_and_only_closed(
         await load_candles_if_due(resources, refdata, iss, at(27, 11, 14)) is False
     )  # тот же слот
 
-    # По новой бумаге — свечи за 30 дней. Свеча 10:00 закончится в 11:00 и с задержкой ISS
-    # станет видна в 11:15 — в 11:05 её ещё нет.
+    # По новой бумаге — свечи за 30 дней: часовые и минутные. Свеча 10:00 закончится
+    # в 11:00 и с задержкой ISS станет видна в 11:15 — в 11:05 её ещё нет.
     assert all("from=2026-09-27" in url for url in candle_requests(world))
+    assert {url.split("interval=")[1].split("&")[0] for url in candle_requests(world)} == {
+        "60",
+        "1",
+    }
     starts = await iss_bars(resources, OFZ)
     assert (len(starts), starts[0], starts[-1]) == (15, at(26, 7), at(27, 9))
     assert [s.time() for s in await iss_bars(resources, LINKER)] == [time(7), time(8), time(9)]
-    # Свечей пая в ответах ISS нет — ошибка учтена, остальные бумаги загружены.
-    assert await candle_slots(resources) == [(time(11, 0), 18, 1)]
+    # 15-минутные бары — из минутных свечей; бар 10:30 закрылся в 10:45 и виден с 11:00,
+    # бар 10:45 — ещё нет.
+    quarters = await iss_bars(resources, OFZ, 15)
+    assert (len(quarters), quarters[0], quarters[-1]) == (63, at(26, 7), at(27, 10, 30))
+    assert len(await iss_bars(resources, LINKER, 15)) == 15
+    # Свечей пая в ответах ISS нет — ошибка учтена (часовые и минутные), остальные загружены.
+    assert await candle_slots(resources) == [(time(11, 0), 96, 2)]
 
-    # Следующий слот: свеча 10:00 закрыта, а уже записанные не дублируются.
+    # Следующий слот: свеча 10:00 и бар 10:45 закрыты, уже записанные не дублируются.
     world.iss_urls.clear()
     assert await load_candles_if_due(resources, refdata, iss, at(27, 11, 20)) is True
     assert all("from=2026-10-27" in url for url in candle_requests(world) if "LQDT" not in url)
     assert len(await iss_bars(resources, OFZ)) == 16
-    assert (await candle_slots(resources))[-1] == (time(11, 15), 2, 1)
+    assert (await iss_bars(resources, OFZ, 15))[-1] == at(27, 10, 45)
+    assert (await candle_slots(resources))[-1] == (time(11, 15), 4, 2)
 
 
 async def test_candles_skip_matured_bonds_and_wait_on_days_off(
@@ -450,6 +469,7 @@ async def test_candles_skip_matured_bonds_and_wait_on_days_off(
     # В субботу новые бумаги всё равно получают свечи за 30 дней; погашенные — нет.
     assert await load_candles_if_due(resources, refdata, iss, at(31, 12)) is True
     assert len(await iss_bars(resources, OFZ)) == 16
+    assert len(await iss_bars(resources, OFZ, 15)) == 64
     assert await iss_bars(resources, LINKER) == []
     assert not any("RU000A10F504" in url for url in candle_requests(world))
 
@@ -462,7 +482,8 @@ async def test_candles_skip_matured_bonds_and_wait_on_days_off(
     world.iss_urls.clear()
     assert await load_candles_if_due(resources, refdata, iss, at(1, 12, month=11)) is True
     assert [url.split("/securities/")[1].split("/")[0] for url in candle_requests(world)] == [
-        "LQDT"
+        "LQDT",
+        "LQDT",
     ]
 
 
@@ -471,9 +492,108 @@ async def test_no_candle_is_closed_early_in_the_morning(resources: Resources) ->
     refdata, iss = refdata_client(resources), iss_client(resources)
 
     # В 08:00 свеча линкера 07:00 ещё не видна: закроется с задержкой ISS в 08:15.
+    # А 15-минутные бары 07:00–07:30 уже закрыты и видны: DEMA обновляется внутри часа.
     assert await load_candles_if_due(resources, refdata, iss, at(27, 8)) is True
     assert await iss_bars(resources, LINKER) == []
-    assert await candle_slots(resources) == [(time(8, 0), 12, 1)]
+    assert [s.time() for s in await iss_bars(resources, LINKER, 15)] == [
+        time(7),
+        time(7, 15),
+        time(7, 30),
+    ]
+    assert await candle_slots(resources) == [(time(8, 0), 66, 2)]
+
+
+def dema_rule(timeframe: int | None, valid_from: datetime) -> RuleRecord:
+    """Правило VWAP → DEMA по барам ``timeframe`` минут с H = 60 минут; без длины — только VWAP."""
+    rule = Rule((PriceType.VWAP, PriceType.DEMA), timeframe, Decimal(60)) if timeframe else Rule()
+    return RuleRecord(valid_from, rule, "trader", "проверка")
+
+
+def candle_pairs(world: World) -> list[tuple[str, str]]:
+    """Какие свечи спрашивали у ISS: код бумаги и интервал."""
+    return sorted(
+        (url.split("/securities/")[1].split("/")[0], url.split("interval=")[1].split("&")[0])
+        for url in candle_requests(world)
+    )
+
+
+def test_bar_lengths_follow_the_rules() -> None:
+    """Решение 180: кроме часовых и 15-минутных баров — длина DEMA из правила, которое
+    действует сейчас или вступит позже. Прежним правилам бары уже не нужны. Бары из целых
+    часов собираются из часовых свечей, остальные — из минутных."""
+    history = [dema_rule(30, at(20, 10)), dema_rule(None, at(26, 10)), dema_rule(240, at(28, 10))]
+
+    assert candle_timeframes([], NOW) == [60, 15]
+    assert candle_timeframes(history, NOW) == [60, 240, 15]
+    assert candle_timeframes([dema_rule(10, at(26, 10))], NOW) == [60, 10, 15]
+    assert candle_timeframes([dema_rule(15, at(26, 10))], NOW) == [60, 15]
+
+
+async def test_bars_of_the_rule_length_come_from_the_same_iss_candles(
+    resources: Resources, world: World
+) -> None:
+    """Решение 180: правило просит DEMA по 10-минутным барам — загрузчик собирает их из тех же
+    минутных свечей ISS, что и 15-минутные, и DEMA правила считается по ним."""
+    await prepared(resources)
+    database = resources.require_database()
+    async with database.session() as session, session.begin():
+        repo = Repository(session)
+        await repo.add_rule(LINKER, dema_rule(10, at(26, 10)))
+        await repo.add_rule(OFZ, dema_rule(120, at(28, 10)))  # вступит послезавтра
+    refdata, iss = refdata_client(resources), iss_client(resources)
+
+    assert await load_candles_if_due(resources, refdata, iss, NOW) is True
+
+    # Новые длины ISS не нагружают: свечи каждого интервала по бумаге — одним запросом.
+    assert candle_pairs(world) == [
+        (secid, interval)
+        for secid in ("LQDT", "RU000A10F504", "SU26238RMFS4")
+        for interval in ("1", "60")
+    ]
+    # Минутные свечи линкера — в :05, :20, :35 и :50: 10-минутные бары — :00, :20, :30, :50.
+    # Бар 10:30 закрылся в 10:40 и виден с 10:55, бар 10:50 — ещё нет.
+    tens = await iss_bars(resources, LINKER, 10)
+    assert [s.time() for s in tens[:4]] == [time(7), time(7, 20), time(7, 30), time(7, 50)]
+    assert (len(tens), tens[-1]) == (15, at(27, 10, 30))
+    # 2-часовые бары ОФЗ — из часовых свечей, от полуночи по Москве: 06:00, 08:00…
+    twos = await iss_bars(resources, OFZ, 120)
+    assert (len(twos), twos[0], twos[-1]) == (9, at(26, 6), at(27, 8))
+
+    async with database.session() as session:
+        bars = await Repository(session).bars(LINKER, 10, ending_by=NOW, iss=True)
+        [view] = await price_views(session, refdata, NOW, [LINKER])
+    expected = dema(bars, [HalfLife(since=at(26, 10), minutes=Decimal(60))])
+    [smoothed] = [c for c in view.candidates if c.type is PriceType.DEMA]
+    assert (smoothed.source, smoothed.time, smoothed.value) == (
+        "iss",
+        at(27, 10, 40),
+        expected[-1].value,
+    )
+
+    # В выходной правило сменилось на 5-минутные бары — их догружают сразу, а бумаги,
+    # у которых нужные бары есть, ждут торгов. 10-минутные линкеру больше не нужны.
+    async with database.session() as session, session.begin():
+        await Repository(session).add_rule(LINKER, dema_rule(5, at(31, 12)))
+    world.iss_urls.clear()
+    assert await load_candles_if_due(resources, refdata, iss, at(1, 12, month=11)) is True
+    assert candle_pairs(world) == [("LQDT", "1"), ("LQDT", "60"), ("RU000A10F504", "1")]
+    fives = await iss_bars(resources, LINKER, 5)
+    assert (len(fives), fives[0], fives[-1]) == (16, at(27, 7, 5), at(27, 10, 50))
+    assert len(await iss_bars(resources, LINKER, 10)) == 15
+
+
+async def test_candles_are_written_again_and_again(resources: Resources) -> None:
+    """Условие частичного индекса — текстом, а не параметром. С параметром Postgres через
+    пять одинаковых запросов переходит на общий план, перестаёт находить индекс, и каждая
+    следующая запись свечи падает — свечи на работающей машине перестают сохраняться."""
+    await prepared(resources)
+    async with resources.require_database().session() as session, session.begin():
+        repo = Repository(session)
+        price = Decimal("51.8")
+        for hour in range(7, 19):
+            candle = Candle(at(27, hour), price, price, price, price, volume=Decimal(1))
+            assert await repo.add_candles(OFZ, 60, [candle], NOW) == 1
+        assert await repo.add_candles(OFZ, 60, [candle], NOW) == 0
 
 
 def test_live_instruments() -> None:
@@ -547,6 +667,51 @@ async def test_default_dema_from_iss_candles_until_script_bars_are_fresher(
         Decimal("51.81"),
     )
     assert [b.close for b in found.bars[60]] == [Decimal("51.81")]
+
+
+async def test_default_dema_moves_to_quarter_hours_on_december_3(
+    resources: Resources,
+) -> None:
+    """Решение 178: с 03.12.2026 DEMA по умолчанию — по 15-минутным барам и обновляется
+    каждые 15 минут; на моменты до этого дня — по часовым свечам, как раньше."""
+    await prepared(resources)
+    database = resources.require_database()
+    refdata = refdata_client(resources)
+
+    def candle(start: datetime, close: str) -> Candle:
+        price = Decimal(close)
+        return Candle(start, price, price, price, price, volume=None)
+
+    hourly = [candle(at(2, h, month=12), "51.70") for h in range(7, 19)]
+    quarters = [
+        candle(at(3, 7, m, month=12), close)
+        for m, close in ((0, "51.80"), (15, "51.82"), (30, "51.84"), (45, "51.86"))
+    ]
+    async with database.session() as session, session.begin():
+        repo = Repository(session)
+        await repo.add_candles(OFZ, 60, hourly, NOW)
+        await repo.add_candles(OFZ, 15, quarters, NOW)
+
+    async with database.session() as session:
+        [evening] = await price_views(session, refdata, at(2, 23, 59, month=12), [OFZ])
+        [morning] = await price_views(session, refdata, at(3, 8, 5, month=12), [OFZ])
+        found = await chart_series(session, OFZ, at(3, 0, month=12), at(3, 8, 5, month=12))
+
+    def smoothed(view: Any) -> tuple[datetime, Decimal]:
+        [c] = [c for c in view.candidates if c.type is PriceType.DEMA]
+        return c.time, c.value
+
+    # 02.12 — по часовым свечам; 03.12 в 08:05 — по 15-минутным, последний бар — 07:45–08:00.
+    assert smoothed(evening) == (at(2, 19, month=12), Decimal("51.70"))
+    half_life = [HalfLife(since=at(1, 0, month=1), minutes=DEFAULT_HALF_LIFE)]
+    expected = dema(
+        [DemaBar(c.start, 15, c.open, c.high, c.low, c.close) for c in quarters],
+        half_life,
+    )
+    assert smoothed(morning) == (at(3, 8, month=12), expected[-1].value)
+    assert [p.time for p in found.dema] == [at(3, 7, m, month=12) for m in (15, 30, 45)] + [
+        at(3, 8, month=12)
+    ]
 
 
 async def test_migrations_match_the_model(settings: MarketdataSettings) -> None:

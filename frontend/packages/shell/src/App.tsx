@@ -8,6 +8,7 @@ import {
   loadAdmin,
   loadAudit,
   loadBooking,
+  loadJobs,
   loadLimits,
   loadMarketdata,
   loadReconciliation,
@@ -20,6 +21,7 @@ import { accessOf } from './sections';
 export interface Loaders {
   readonly admin: MicrofrontendLoader;
   readonly audit: MicrofrontendLoader;
+  readonly jobs: MicrofrontendLoader;
   readonly refdata: MicrofrontendLoader;
   readonly marketdata: MicrofrontendLoader;
   readonly booking: MicrofrontendLoader;
@@ -35,6 +37,7 @@ interface AppProps {
 const LOADERS: Loaders = {
   admin: loadAdmin,
   audit: loadAudit,
+  jobs: loadJobs,
   refdata: loadRefdata,
   marketdata: loadMarketdata,
   booking: loadBooking,
@@ -114,6 +117,12 @@ export function AppRoutes({ session, loaders }: Required<AppProps>) {
           path="/audit/*"
           element={adminOnly(
             <Microfrontend load={loaders.audit} session={session} basePath="/audit" />,
+          )}
+        />
+        <Route
+          path="/jobs/*"
+          element={adminOnly(
+            <Microfrontend load={loaders.jobs} session={session} basePath="/jobs" />,
           )}
         />
         <Route path="*" element={<p>Страница не найдена.</p>} />

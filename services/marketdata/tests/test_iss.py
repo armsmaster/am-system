@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,17 @@ import httpx2
 import pytest
 
 from am_common.clock import MOSCOW
-from marketdata.iss import IssClient, IssError, parse_candle, parse_daily, parse_snapshots, rows
+from marketdata.iss import (
+    Candle,
+    IssClient,
+    IssError,
+    bar_start,
+    parse_candle,
+    parse_daily,
+    parse_snapshots,
+    resample,
+    rows,
+)
 from marketdata.prices import PriceType
 
 FIXTURES = Path(__file__).parent / "fixtures" / "iss"
@@ -216,3 +226,67 @@ def test_a_candle_without_a_price_is_refused() -> None:
         parse_candle(
             {"begin": "2026-10-27 10:00:00", "open": 51.7, "high": 51.8, "low": 51.6, "close": None}
         )
+
+
+def test_minute_candles_become_quarter_hour_bars() -> None:
+    """Решение 178: 15-минутный бар — от первой до последней минутной свечи четверти часа."""
+
+    def minute(clock: str, prices: str, volume: str | None) -> Candle:
+        hour, minute = map(int, clock.split(":"))
+        o, h, low, c = map(Decimal, prices.split())
+        when = datetime(2026, 12, 3, hour, minute, tzinfo=MOSCOW)
+        return Candle(when, o, h, low, c, None if volume is None else Decimal(volume))
+
+    bars = resample(
+        [
+            minute("10:01", "99.70 99.72 99.70 99.71", "10"),
+            minute("10:07", "99.71 99.75 99.69 99.74", None),
+            minute("10:14", "99.74 99.74 99.73 99.73", "5"),
+            minute("10:15", "99.73 99.73 99.73 99.73", None),
+            minute("10:52", "99.76 99.76 99.76 99.76", None),
+            minute("10:59", "99.77 99.78 99.76 99.78", None),
+        ],
+        15,
+    )
+
+    assert [
+        (b.start.time().isoformat("minutes"), b.open, b.high, b.low, b.close, b.volume)
+        for b in bars
+    ] == [
+        (
+            "10:00",
+            Decimal("99.70"),
+            Decimal("99.75"),
+            Decimal("99.69"),
+            Decimal("99.73"),
+            Decimal(15),
+        ),
+        ("10:15", Decimal("99.73"), Decimal("99.73"), Decimal("99.73"), Decimal("99.73"), None),
+        ("10:45", Decimal("99.76"), Decimal("99.78"), Decimal("99.76"), Decimal("99.78"), None),
+    ]
+    assert resample([], 15) == []
+
+
+def test_bars_of_any_length_start_from_moscow_midnight() -> None:
+    """Решение 180: бар любой длины до 4 часов начинается на границе, кратной его длине
+    от полуночи по Москве, — как бары скрипта."""
+    price = Decimal(100)
+
+    def candle(when: datetime) -> Candle:
+        return Candle(when, price, price, price, price, None)
+
+    def starts(clocks: list[str], minutes: int) -> list[str]:
+        moments = [datetime(2026, 12, 3, int(c[:2]), int(c[3:]), tzinfo=MOSCOW) for c in clocks]
+        return [
+            b.start.time().isoformat("minutes")
+            for b in resample([candle(m) for m in moments], minutes)
+        ]
+
+    assert starts(["10:03", "10:09", "10:12"], 10) == ["10:00", "10:10"]
+    # 7 минут: 10:03 — 603-я минута суток, бар начался на 602-й, в 10:02.
+    assert starts(["10:03", "10:08", "10:09"], 7) == ["10:02", "10:09"]
+    # 4 часа из часовых свечей: 04:00–08:00, 08:00–12:00, 12:00–16:00.
+    assert starts(["07:00", "08:00", "11:00", "12:00"], 240) == ["04:00", "08:00", "12:00"]
+    # Время свечи в другом поясе — бар всё равно по Москве.
+    utc = datetime(2026, 12, 3, 7, 3, tzinfo=UTC)
+    assert bar_start(utc, 10) == datetime(2026, 12, 3, 10, 0, tzinfo=MOSCOW)

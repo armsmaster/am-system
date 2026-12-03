@@ -1,8 +1,13 @@
-import { ErrorNote, useAction } from '@am/ui';
-import { useState, type FormEvent } from 'react';
+import { ErrorNote, useAction } from "@am/ui";
+import { useState, type FormEvent } from "react";
 
-import { PRICE_TYPES, type MarketdataApi, type PriceType, type Rule } from '../api';
-import { PRICE_LABELS } from '../format';
+import {
+  PRICE_TYPES,
+  type MarketdataApi,
+  type PriceType,
+  type Rule,
+} from "../api";
+import { PRICE_LABELS } from "../format";
 
 /**
  * Правило оценки бумаги: типы цен по порядку, параметры DEMA, порог разброса.
@@ -18,20 +23,22 @@ export function RuleForm({
 }: {
   readonly id: string;
   readonly rule: Rule;
-  /** Таймфреймы баров, которые скрипт присылал по бумаге, — подсказка. */
+  /** Таймфреймы баров, которые уже есть по бумаге (скрипта и ISS), — подсказка. */
   readonly timeframes: readonly number[];
   readonly api: MarketdataApi;
   readonly onDone: () => void;
 }) {
   const [types, setTypes] = useState<readonly PriceType[]>(rule.price_types);
-  const [timeframe, setTimeframe] = useState(rule.dema_timeframe?.toString() ?? '');
-  const [halfLife, setHalfLife] = useState(rule.dema_half_life ?? '');
+  const [timeframe, setTimeframe] = useState(
+    rule.dema_timeframe?.toString() ?? "",
+  );
+  const [halfLife, setHalfLife] = useState(rule.dema_half_life ?? "");
   const [threshold, setThreshold] = useState(String(rule.spread_threshold_bp));
-  const [comment, setComment] = useState('');
+  const [comment, setComment] = useState("");
   const missing = PRICE_TYPES.filter((t) => !types.includes(t));
-  const [adding, setAdding] = useState<PriceType>(missing[0] ?? 'vwap');
+  const [adding, setAdding] = useState<PriceType>(missing[0] ?? "vwap");
   const { run, error, busy } = useAction(onDone);
-  const withDema = types.includes('dema') || timeframe !== '';
+  const withDema = types.includes("dema") || timeframe !== "";
 
   function move(index: number, step: -1 | 1) {
     const next = [...types];
@@ -42,7 +49,7 @@ export function RuleForm({
   function add() {
     const next = [...types, adding];
     setTypes(next);
-    setAdding(PRICE_TYPES.find((t) => !next.includes(t)) ?? 'vwap');
+    setAdding(PRICE_TYPES.find((t) => !next.includes(t)) ?? "vwap");
   }
 
   function submit(event: FormEvent) {
@@ -51,7 +58,8 @@ export function RuleForm({
       api.setRule(id, {
         price_types: types,
         dema_timeframe: withDema && timeframe ? Number(timeframe) : null,
-        dema_half_life: withDema && halfLife ? halfLife.replace(',', '.') : null,
+        dema_half_life:
+          withDema && halfLife ? halfLife.replace(",", ".") : null,
         spread_threshold_bp: Number(threshold),
         comment: comment.trim(),
       }),
@@ -61,13 +69,13 @@ export function RuleForm({
   return (
     <form onSubmit={submit} aria-label="Правило оценки">
       <p className="muted">
-        В оценку идёт первый тип, у которого есть цена за сегодня. Ни у одного нет — последняя
-        цена первого типа с пометкой «устарела».
+        В оценку идёт первый тип, у которого есть цена за сегодня. Ни у одного
+        нет — последняя цена первого типа с пометкой «устарела».
       </p>
       <ol className="rule-types" aria-label="Типы цен по порядку">
         {types.map((type, index) => (
           <li key={type}>
-            {PRICE_LABELS[type]}{' '}
+            {PRICE_LABELS[type]}{" "}
             <button
               type="button"
               aria-label={`Выше: ${PRICE_LABELS[type]}`}
@@ -129,8 +137,8 @@ export function RuleForm({
           </label>
           <p className="muted hint">
             {timeframes.length
-              ? `Скрипт присылал бары: ${timeframes.map((t) => `${t} мин`).join(', ')}.`
-              : 'Скрипт ещё не присылал бары по этой бумаге.'}
+              ? `Уже есть бары: ${timeframes.map((t) => `${t} мин`).join(", ")}. Бары другой длины система соберёт из свечей ISS за 15 минут.`
+              : "Баров по бумаге пока нет: система соберёт их из свечей ISS за 15 минут."}
           </p>
           <label>
             Период полураспада, минут
