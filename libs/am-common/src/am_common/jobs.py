@@ -9,7 +9,11 @@
   проверки. Так видно, что задача жива, даже когда работы нет.
 
 Запуск, в котором задача ничего не сделала, не записывается (``quiet``): иначе журнал
-заполнили бы проверки «работы нет» каждые 5 минут. Запуски старше 30 дней удаляются.
+заполнили бы проверки «работы нет» каждые 5 минут. Исключение — первый такой запуск после
+сорвавшегося: шаг задачи упал целиком (нет связи, нет базы) или оборвался при остановке
+сервиса. По нему видно, что задача снова работает (решение 181). Ошибки по отдельным
+бумагам так не «снимаются»: их проверит следующий запуск с работой. Запуски старше 30 дней
+удаляются.
 
 Администратор смотрит журнал в разделе «Фоновые задачи»: ``GET /jobs`` — задачи сервиса
 с последним запуском, ``GET /jobs/runs`` — запуски с фильтрами.
@@ -71,6 +75,8 @@ SILENT_AFTER_CHECKS = 3
 STUCK_AFTER = timedelta(hours=1)
 # Текст ошибок — не длиннее: остальное есть в логах сервиса.
 MAX_ERROR = 4000
+# Итог словами у запуска без работы, который записан, потому что прошлый сорвался.
+RECOVERED = "работы не было, ошибок нет"
 
 
 class JobStatus(StrEnum):
@@ -79,6 +85,15 @@ class JobStatus(StrEnum):
     PARTIAL = "partial"  # что-то сделано, по части — ошибки
     FAILED = "failed"  # ничего не сделано из-за ошибок
     INTERRUPTED = "interrupted"  # оборвался: экземпляр остановили посередине
+
+
+def broke(status: str | None, failed: int) -> bool:
+    """Запуск сорвался целиком: шаг задачи упал с исключением (решение 181).
+
+    Это «ошибка» без счётчика ошибок: по счётчику «ошибка» — только когда все части
+    работы не удались (``failed`` без ``done``), а такие ошибки проверит следующая работа.
+    """
+    return status == JobStatus.FAILED and failed == 0
 
 
 class JobTables(NamedTuple):
@@ -178,6 +193,8 @@ class JobLog:
         self._keep = keep
         self._cleaned: datetime | None = None
         self._checked: dict[str, datetime] = {}
+        # Сорвался ли последний записанный запуск задачи; из базы читается один раз.
+        self._broken: dict[str, bool] = {}
 
     async def checked(self, job: str) -> None:
         """Задача проверила, есть ли работа: она жива, даже если работы нет."""
@@ -223,6 +240,32 @@ class JobLog:
                 await work(run)
         except retry_on as exc:
             logger.warning("job %s failed, will retry: %s", job, exc)
+
+    async def broken(self, job: str) -> bool:
+        """Последний записанный запуск задачи сорвался или оборвался (решение 181).
+
+        Тогда и запуск без работы попадёт в журнал: карточка задачи перестанет показывать
+        давний сбой как текущее состояние. После перезапуска сервиса узнаём это из базы.
+        """
+        if job not in self._broken:
+            statement = (
+                select(self._tables.run.c.status, self._tables.run.c.failed)
+                .where(self._tables.run.c.job == job)
+                .order_by(self._tables.run.c.started_at.desc())
+                .limit(1)
+            )
+            try:
+                async with self._database.session() as session:
+                    last = (await session.execute(statement)).first()
+            except (SQLAlchemyError, OSError) as exc:
+                logger.warning("job %s last run not read: %s", job, exc)
+                return False
+            # «Идёт» в базе, когда этот экземпляр задачу ещё не записывал, — запуск прежнего
+            # экземпляра, остановленного посередине: он покажется оборванным.
+            self._broken[job] = last is not None and (
+                last.status == JobStatus.RUNNING or broke(last.status, last.failed)
+            )
+        return self._broken[job]
 
     async def _insert(self, values: dict[str, object]) -> int:
         async with self._database.session() as session, session.begin():
@@ -309,7 +352,9 @@ class JobRun(Tally):
         if exc is not None:
             self.errors.append(f"{type(exc).__name__}: {exc}")
         if self._id is None and self._quiet and not (self.done or self.failed or self.errors):
-            return
+            if not await self._log.broken(self._job):
+                return
+            self.note = self.note or RECOVERED
         status = (
             JobStatus.FAILED
             if exc is not None or (self.failed and not self.done)
@@ -332,6 +377,8 @@ class JobRun(Tally):
                 await self._log._finish(self._id, values)
         except (SQLAlchemyError, OSError) as log_error:
             logger.warning("job %s result not recorded: %s", self._job, log_error)
+            return
+        self._log._broken[self._job] = broke(status, self.failed)
 
 
 class RunOut(BaseModel):

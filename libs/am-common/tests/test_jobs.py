@@ -20,6 +20,7 @@ from am_common.clock import MOSCOW
 from am_common.db import Database
 from am_common.jobs import (
     CLEANUP_EVERY,
+    RECOVERED,
     Job,
     JobLog,
     JobTables,
@@ -139,6 +140,77 @@ async def test_quiet_run_is_recorded_only_when_there_was_work(
         ("iss_history", "ok", 1, 0, None, None),
     ]
     assert found[1]["started"] == "09:05:00"
+
+
+async def test_first_quiet_run_after_a_broken_one_shows_the_job_works_again(
+    database: Database, tables: JobTables, clock: Clock
+) -> None:
+    """Решение 181: шаг задачи упал целиком — первый запуск без работы после него
+    записывается, и карточка задачи не держит давний сбой как текущее состояние. Ошибки по
+    отдельным бумагам так не снимаются: их проверит следующий запуск с работой."""
+    log = JobLog(database, tables, clock=clock)
+
+    async def nothing(run: Tally) -> None:
+        run.add()
+
+    async def noted(run: Tally) -> None:
+        run.note = "бумаг в справочнике: 120"
+
+    async def broken(run: Tally) -> None:
+        raise OSError("All connection attempts failed")
+
+    async def partly(run: Tally) -> None:
+        run.add(done=3, failed=1)
+
+    async def all_failed(run: Tally) -> None:
+        run.add(failed=2)
+
+    await log.attempt("instruments", broken, retry_on=(OSError,))
+    clock.tick(minutes=1)
+    await log.attempt("instruments", noted, retry_on=(OSError,))
+    clock.tick(minutes=1)
+    await log.attempt("instruments", nothing, retry_on=(OSError,))
+    await log.attempt("iss_candles", partly, retry_on=(OSError,))
+    await log.attempt("iss_candles", nothing, retry_on=(OSError,))
+    await log.attempt("iss_history", all_failed, retry_on=(OSError,))
+    await log.attempt("iss_history", nothing, retry_on=(OSError,))
+
+    assert brief(await runs(database, tables)) == [
+        ("instruments", "failed", 0, 0, None, "OSError: All connection attempts failed"),
+        ("instruments", "ok", 0, 0, "бумаг в справочнике: 120", None),
+        ("iss_candles", "partial", 3, 1, None, None),
+        ("iss_history", "failed", 0, 2, None, None),
+    ]
+
+
+async def test_after_a_restart_the_last_breakdown_is_read_from_the_journal(
+    database: Database, tables: JobTables, clock: Clock
+) -> None:
+    """Решение 181: новый экземпляр сервиса узнаёт из журнала, что прошлый запуск сорвался
+    или оборвался при остановке, — и тоже записывает первый запуск без работы."""
+    before = JobLog(database, tables, clock=clock)
+    with pytest.raises(OSError, match="нет связи"):
+        async with before.run("instruments"):
+            raise OSError("нет связи")
+    with pytest.raises(asyncio.CancelledError):
+        async with before.run("iss_history"):
+            raise asyncio.CancelledError
+    async with before.run("iss_candles") as run:
+        run.add(failed=1)
+
+    clock.tick(minutes=5)
+    after = JobLog(database, tables, clock=clock)
+    for job in ("instruments", "iss_history", "iss_candles", "refdata_sync"):
+        async with after.run(job, quiet=True):
+            pass
+
+    assert brief(await runs(database, tables)) == [
+        ("instruments", "failed", 0, 0, None, "OSError: нет связи"),
+        ("iss_history", "running", 0, 0, None, None),
+        ("iss_candles", "failed", 0, 1, None, None),
+        ("instruments", "ok", 0, 0, RECOVERED, None),
+        ("iss_history", "ok", 0, 0, RECOVERED, None),
+    ]
 
 
 async def test_errors_decide_the_status(log: JobLog, database: Database, tables: JobTables) -> None:
@@ -263,6 +335,10 @@ async def test_journal_trouble_does_not_stop_the_job(tables: JobTables, clock: C
             run.add(done=1)
         async with log.run("iss_candles", quiet=True) as run:
             run.add(done=1)
+        # Прошлый запуск из журнала не прочитать — запуск без работы просто не пишем.
+        async with log.run("iss_history", quiet=True):
+            pass
+        assert not await log.broken("iss_history")
     finally:
         await broken.dispose()
 
