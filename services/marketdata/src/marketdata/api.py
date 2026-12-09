@@ -275,6 +275,9 @@ class ContinuousSpreadOut(BaseModel):
     breakdown: BreakdownOut
     spread_duration: Decimal  # равна дюрации Маколея по спреду
     spread_dv01: Decimal  # ₽ на бумагу за 1 бп непрерывного спреда
+    # Флоатер: дюрация до ближайшего купона — t лет — и DV01 по ставке (решение 182).
+    reset_duration: Decimal | None = None
+    reset_dv01: Decimal | None = None
 
 
 class SpreadOut(BaseModel):
@@ -290,8 +293,10 @@ class SpreadOut(BaseModel):
     breakdown: BreakdownOut
     spread_duration: Decimal
     spread_dv01: Decimal  # ₽ на бумагу за 1 бп спреда
-    # Флоатер: модифицированная дюрация до ближайшего купона — для лимитов (design/09).
+    # Флоатер: модифицированная дюрация до ближайшего купона — для лимитов (design/09)
+    # и DV01 по ставке, ₽ на бумагу за 1 бп (решение 182).
     reset_duration: Decimal | None = None
+    reset_dv01: Decimal | None = None
     continuous: ContinuousSpreadOut  # то же в непрерывной капитализации
 
 
@@ -823,7 +828,7 @@ def _funding_out(funding: Funding) -> FundingOut:
 
 
 def _spread_out(view: SpreadView) -> SpreadOut:
-    result, spec = view.result, view.terms.floater
+    result, spec, reset = view.result, view.terms.floater, view.reset
     smooth = result.continuous
     return SpreadOut(
         horizon=_horizon_out(result.horizon),
@@ -838,7 +843,8 @@ def _spread_out(view: SpreadView) -> SpreadOut:
         breakdown=_breakdown_out(result.breakdown),
         spread_duration=_six(result.risk.modified),
         spread_dv01=_six(result.risk.dv01),
-        reset_duration=None if view.reset_duration is None else _six(view.reset_duration),
+        reset_duration=None if reset is None else _six(reset.modified),
+        reset_dv01=None if reset is None else _six(reset.dv01),
         continuous=ContinuousSpreadOut(
             funding_percent=_six(smooth.funding * 100),
             spread_bp=_bp(smooth.spread),
@@ -846,6 +852,8 @@ def _spread_out(view: SpreadView) -> SpreadOut:
             breakdown=_breakdown_out(smooth.breakdown),
             spread_duration=_six(smooth.risk.modified),
             spread_dv01=_six(smooth.risk.dv01),
+            reset_duration=None if reset is None else _six(reset.continuous),
+            reset_dv01=None if reset is None else _six(reset.continuous_dv01),
         ),
     )
 

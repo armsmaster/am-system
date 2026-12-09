@@ -131,6 +131,11 @@ def test_search_finds_by_code_and_name(trader: Api) -> None:
     assert [i["kind"] for i in trader.ok("GET", "/instruments", query="ликвидность")] == [
         "fund_share"
     ]
+    # Тип выпуска по ISS: по нему сервис сделок узнаёт ОФЗ — у них нет кредитного риска.
+    assert [i["iss_type"] for i in trader.ok("GET", "/instruments")] == [
+        "exchange_ppif",
+        "ofz_bond",
+    ]
 
 
 def test_search_shows_what_the_caption_needs(

@@ -215,20 +215,29 @@ async def test_metrics_with_yields_and_spreads() -> None:
             "spread_dv01": "0.0104",
             "spread_duration": "0.10",
             "spread_bp": "81.51",
+            "reset_duration": "0.032946",
+            "reset_dv01": "0.003319",
             "horizon": {"kind": "offer", "date": "2027-10-14"},
             "continuous": {
                 "spread_bp": "70.68",
                 "spread_duration": "0.12",
                 "spread_dv01": "0.0120",
+                "reset_duration": "0.038356",
+                "reset_dv01": "0.003864",
             },
         },
         "yields": [],
     }
+    linker = {
+        "type": "linker",
+        "spread": {"spread_dv01": "0.2346", "spread_duration": "2.19", "continuous": {}},
+        "yields": [],
+    }
     found = []
-    for answer in (fixed, floater):
+    for answer in (fixed, floater, linker):
         client = marketdata_with(lambda _r, a=answer: httpx2.Response(200, json=a))
         found.append(await client.metrics(BOND, datetime(2026, 11, 30, tzinfo=UTC)))
-    yields, spread = found
+    yields, spread, indexed = found
     assert yields is not None
     assert spread is not None
     assert (yields.bond_type, yields.yield_percent, yields.yield_continuous) == (
@@ -253,6 +262,32 @@ async def test_metrics_with_yields_and_spreads() -> None:
         "offer",
     )
     assert (spread.duration_continuous, spread.yield_percent) == (Decimal("0.12"), None)
+    # Процентный и кредитный DV01 (решение 182): фикс — оба по доходности, флоатер —
+    # до купона и по спреду, линкер — ноль и по спреду.
+    assert [
+        (m.rate_dv01, m.rate_dv01_continuous, m.credit_dv01, m.credit_dv01_continuous)
+        for m in (yields, spread, indexed)
+        if m is not None
+    ] == [
+        (Decimal("0.326"), Decimal("0.3779"), Decimal("0.326"), Decimal("0.3779")),
+        (Decimal("0.003319"), Decimal("0.003864"), Decimal("0.0104"), Decimal("0.0120")),
+        (Decimal(0), Decimal(0), Decimal("0.2346"), None),
+    ]
+
+
+async def test_ofz_by_iss_type() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/instruments"
+        return httpx2.Response(
+            200,
+            json=[
+                {"id": str(UUID(int=1)), "iss_type": "ofz_bond"},
+                {"id": str(UUID(int=2)), "iss_type": "exchange_bond"},
+                {"id": str(UUID(int=3)), "iss_type": None},
+            ],
+        )
+
+    assert await make(tokens_and(handler)).ofz() == {UUID(int=1)}
 
 
 @pytest.mark.parametrize(

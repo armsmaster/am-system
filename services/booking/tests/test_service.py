@@ -14,13 +14,13 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from am_common.app import Resources
 from am_common.clock import MOSCOW
 from am_common.migrations import schema_diff
 from am_common.testing import TokenFactory
-from booking.db import day_snapshot, metadata, outbox, recalc_queue
+from booking.db import day_snapshot, metadata, outbox, recalc_queue, trade_version
 from booking.recalc import marketdata_client, recalc_once, refdata_client
 from booking.settings import BookingSettings
 
@@ -432,6 +432,26 @@ def test_trade_of_a_hidden_portfolio(trader: Api, ops: Api) -> None:
 def test_price_feed_cannot_enter_trades(client: TestClient, tokens: TokenFactory) -> None:
     feed = Api(client, tokens, "script", "price_feed")
     assert feed.problem("POST", "/trades", trade()) == (403, "invalid")
+
+
+async def test_fee_date_of_new_and_old_trades(trader: Api, resources: Resources) -> None:
+    # Решение 184: новая сделка списывает комиссию в день сделки; сделка, введённая до
+    # решения, и её правки — по-старому, в дату расчётов: историю не правим.
+    entered = trader.ok("POST", "/trades", trade(fee="1400.50"))
+    assert entered["fee_on_trade_date"] is True
+
+    async with resources.require_database().session() as session, session.begin():
+        await session.execute(update(trade_version).values(fee_on_trade_date=False))
+    amended = trader.ok(
+        "POST",
+        f"/trades/{entered['id']}/versions",
+        trade(fee="2800.05", comment="Комиссия по отчёту брокера"),
+    )
+    assert (amended["number"], amended["fee"], amended["fee_on_trade_date"]) == (
+        2,
+        "2800.05",
+        False,
+    )
 
 
 async def test_queue_keeps_the_earliest_date(trader: Api, resources: Resources) -> None:

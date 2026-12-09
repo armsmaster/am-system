@@ -22,6 +22,8 @@ const FLOATER: Line = {
   horizon_kind: 'offer',
   horizon_date: '2027-10-14',
   metrics_basis: 'spread',
+  rate_dv01_continuous: '120.00',
+  credit_dv01_continuous: '8400.00',
 };
 const LINKER: Line = { ...OFZ, instrument_id: 'i-lnk', secid: 'RU000A10LNK1', short_name: 'Линкер', bond_type: null };
 const BARE: Line = {
@@ -34,6 +36,12 @@ const BARE: Line = {
   yield_continuous: null,
   dv01: null,
   dv01_continuous: null,
+  rate_dv01: null,
+  rate_dv01_continuous: null,
+  credit_dv01: null,
+  credit_dv01_continuous: null,
+  nav_share: null,
+  assets_share: null,
   duration: null,
   duration_continuous: null,
   average_price: null,
@@ -95,17 +103,18 @@ describe('PositionsPage (decision 164)', () => {
     expect(api.attributes).toHaveBeenCalledWith('2026-12-02');
     const [head, group, row] = within(table).getAllByRole('row');
     expect(head).toHaveTextContent(
-      'БумагаКол-во, шт.ЦенаСтоимость, ₽ДоходностьнепрерывнаяРезультатДеньРезультатНеделяРезультатС нач. мес.' +
+      'БумагаКол-во, шт.ЦенаСтоимость, ₽Доля в СЧАДоля в активахДоходностьнепрерывнаяРезультатДеньРезультатНеделяРезультатС нач. мес.' +
         'РезультатС нач. годаРеализованныйС нач. годаРейтингСектор',
     );
-    expect(group).toHaveTextContent('С фиксированным купоном · 1 бумага15 810 000+41 700+101 400+35 400+101 400+20 000');
+    expect(group).toHaveTextContent('С фиксированным купоном · 1 бумага15 810 00026,30%26,30%+41 700+101 400+35 400+101 400+20 000');
     expect(row).toHaveTextContent(
-      'ОФЗ 26238SU26238RMFS4Минфин России30 00052,7%15 810 00014,79%к погаш. 15.05.2041' +
+      'ОФЗ 26238SU26238RMFS4Минфин России30 00052,7%15 810 00026,30%26,30%14,79%к погаш. 15.05.2041' +
         '+41 700+101 400+35 400+101 400+20 000AAA(RU)АКРА · эмитентаГосударство',
     );
     expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent(
-      'Стоимость60,1 млн ₽Деньги−15,7 млн ₽Результат дня+41 700 ₽С начала года+101 400 ₽по бумагам' +
-        'DV0111 337 ₽за 1 бп, непрерывная',
+      'Стоимость60,1 млн ₽Деньги−15,7 млн ₽Активы60,1 млн ₽обязательства 0 ₽Плечо1,00активы / СЧА' +
+        'Результат дня+41 700 ₽С начала года+101 400 ₽по бумагам' +
+        'DV01 ставки11 337 ₽за 1 бп, непрерывнаяDV01 кредитный0 ₽за 1 бп, непрерывная',
     );
     expect(screen.getByText('1 бумага')).toBeInTheDocument();
     // Результат дня по частям — под плитками, части в сумме дают результат.
@@ -126,17 +135,18 @@ describe('PositionsPage (decision 164)', () => {
     await user.click(within(screen.getByRole('group', { name: 'Доходность' })).getByRole('button', { name: 'Годовая' }));
     expect(rowsOf('Облигации')[0]).toHaveTextContent('Доходностьгодовая');
     expect(rowsOf('Облигации')[2]).toHaveTextContent('15,94%к погаш. 15.05.2041');
-    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('DV019 780 ₽за 1 бп, годовая');
+    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('DV01 ставки9 780 ₽за 1 бп, годовая');
     expect(localStorage.getItem('am.marketdata.measure')).toBe('annual');
   });
 
   it('groups bonds by type, classifier, issuer or not at all and remembers the choice', async () => {
     localStorage.setItem(
       'am.booking.positions.columns',
-      JSON.stringify({ columns: ['value', 'yield', 'duration', 'dv01', 'rating', 'type', 'class:c-rank'], custom: null }),
+      JSON.stringify({ columns: ['value', 'nav_share', 'yield', 'duration', 'dv01', 'rating', 'type', 'class:c-rank'], custom: null }),
     );
     const api = fakeApi();
-    api.positions.mockResolvedValue(positions({ lines: [OFZ, FLOATER, LINKER, BARE] }));
+    // Справочник не ответил — кредитный DV01 портфеля неизвестен, процентный — есть.
+    api.positions.mockResolvedValue(positions({ lines: [OFZ, FLOATER, LINKER, BARE], credit_dv01_continuous: null }));
     api.attributes.mockResolvedValue(WIDE_ATTRIBUTES);
     const user = userEvent.setup();
     renderBooking(api, '/booking/positions?portfolio=p-bonds&date=2026-12-02');
@@ -150,14 +160,18 @@ describe('PositionsPage (decision 164)', () => {
       'Тип не определён · 1 бумага',
     ]);
     const rows = rowsOf('Облигации');
-    expect(rows[2]).toHaveTextContent('15 810 00014,79%к погаш. 15.05.20416,8211 337AAA(RU)АКРА · эмитентафикс. купонСтарший');
-    expect(rows[4]).toHaveTextContent('Банк ФлоатRU000A10FLT1Банк15 810 000спред 71 бпк оферте 14.10.2027');
+    // Старая колонка DV01 из сохранённого выбора — две: ставки и кредитный (решение 182).
+    expect(rows[0]).toHaveTextContent('DV01 ставки, ₽непрерывнаяDV01 кредитный, ₽непрерывная');
+    expect(rows[2]).toHaveTextContent('15 810 00026,30%14,79%к погаш. 15.05.20416,8211 3370AAA(RU)АКРА · эмитентафикс. купонСтарший');
+    expect(rows[4]).toHaveTextContent('Банк ФлоатRU000A10FLT1Банк15 810 00026,30%спред 71 бпк оферте 14.10.2027');
+    expect(rows[4]).toHaveTextContent('6,821208 400ruA+');
     expect(rows[4]).toHaveTextContent('ruA+Эксперт РАфлоатер—');
     expect(rows[6]).toHaveTextContent('Линкер');
     expect(rows[6]).toHaveTextContent('нет рейтингалинкер');
-    expect(rows[8]).toHaveTextContent('Без расчётаRU000A10BAR115 810 000———нет данных—');
-    // Итог группы без DV01 бумаги — ноль.
-    expect(rows[7]).toHaveTextContent('Тип не определён · 1 бумага15 810 0000');
+    expect(rows[8]).toHaveTextContent('Без расчётаRU000A10BAR115 810 000—————нет данных—');
+    // Итог группы без DV01 бумаги — ноль, без оценки доли — прочерк.
+    expect(rows[7]).toHaveTextContent('Тип не определён · 1 бумага15 810 000—00');
+    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('DV01 кредитный—за 1 бп');
 
     const grouping = within(screen.getByRole('group', { name: 'Группировка' }));
     await user.click(grouping.getByRole('button', { name: 'Сектор' }));
@@ -205,7 +219,10 @@ describe('PositionsPage (decision 164)', () => {
     expect(header()).toHaveTextContent('БумагаСтоимость, ₽ДоходностьнепрерывнаяРезультатДеньРезультатС нач. года');
     expect(presets.getByRole('button', { name: 'Компактно' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(presets.getByRole('button', { name: 'Риск' }));
-    expect(header()).toHaveTextContent('ДюрациянепрерывнаяDV01, ₽непрерывнаяРейтингСекторОчередность');
+    expect(header()).toHaveTextContent(
+      'Стоимость, ₽Доля в активахДоходностьнепрерывнаяДюрациянепрерывная' +
+        'DV01 ставки, ₽непрерывнаяDV01 кредитный, ₽непрерывнаяРейтингСекторОчередность',
+    );
     await user.click(presets.getByRole('button', { name: 'Результат' }));
     expect(header()).toHaveTextContent('Нереализ., ₽');
     await user.click(presets.getByRole('button', { name: 'Мой' }));
@@ -221,6 +238,8 @@ describe('PositionsPage (decision 164)', () => {
       'Количество',
       'Цена',
       'Стоимость',
+      'Доля в СЧА',
+      'Доля в активах',
       'Нереализованный',
       'Доходность / спред',
       'Результат: неделя',
@@ -236,7 +255,7 @@ describe('PositionsPage (decision 164)', () => {
     expect(order.getByRole('button', { name: 'Правее: Сектор' })).toBeDisabled();
     await user.click(order.getByRole('button', { name: 'Правее: Количество' }));
     await user.click(order.getByRole('button', { name: 'Левее: Сектор' }));
-    expect(header()).toHaveTextContent('БумагаЦенаКол-во, шт.Стоимость, ₽Нереализ., ₽');
+    expect(header()).toHaveTextContent('БумагаЦенаКол-во, шт.Стоимость, ₽Доля в СЧАДоля в активахНереализ., ₽');
     expect(header()).toHaveTextContent('РейтингСекторТип');
     expect(rowsOf('Облигации')[2]).toHaveTextContent('+60 000');
     expect(presets.getByRole('button', { name: 'Мой' })).toHaveAttribute('aria-pressed', 'true');
@@ -245,7 +264,7 @@ describe('PositionsPage (decision 164)', () => {
 
     await user.click(panel.getByRole('button', { name: 'Вернуть по умолчанию' }));
     expect(localStorage.getItem('am.booking.positions.columns')).toBe('{"columns":null,"custom":null}');
-    expect(header()).toHaveTextContent('БумагаКол-во, шт.ЦенаСтоимость, ₽Доходность');
+    expect(header()).toHaveTextContent('БумагаКол-во, шт.ЦенаСтоимость, ₽Доля в СЧАДоля в активахДоходность');
 
     // Все колонки выключены — в таблице одни бумаги.
     await user.click(presets.getByRole('button', { name: 'Компактно' }));
@@ -423,10 +442,10 @@ describe('PositionsPage (decision 164)', () => {
     await screen.findByRole('table', { name: 'Облигации' });
 
     expect(rowsOf('Облигации')[3]).toHaveTextContent(/^Проданные в периоде0\+4 900\+9 536\+4 900$/);
-    expect(rowsOf('Паи фондов')[1]).toHaveTextContent('ВИМ ЛиквидностьLQDT30 0001,5 ₽15 810 000—+41 700');
+    expect(rowsOf('Паи фондов')[1]).toHaveTextContent('ВИМ ЛиквидностьLQDT30 0001,5 ₽15 810 000———+41 700');
     expect(rowsOf('Паи фондов')[1]).toHaveTextContent('+20 000——');
     expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('С начала года+212 336 ₽');
-    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('DV0111 337 ₽');
+    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('DV01 ставки11 337 ₽');
     expect(screen.queryByRole('table', { name: 'Движения дня' })).not.toBeInTheDocument();
 
     // Пай — в рублях и в панели лотов.
@@ -482,6 +501,7 @@ describe('PositionsPage (decision 164)', () => {
       positions({
         lines: [],
         result: null,
+        leverage: null,
         portfolios: [
           { ...state!, code: 'A', waiting_since: '2026-11-30' },
           { ...state!, code: 'B', as_of: null, movements: [] },
@@ -504,7 +524,9 @@ describe('PositionsPage (decision 164)', () => {
     expect(screen.getByText(/B: расчёта ещё нет/)).toBeInTheDocument();
     expect(screen.getByText('C: последний расчёт — на 01.12.2026.')).toBeInTheDocument();
     expect(screen.getByText('Бумаг нет.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent('Стоимость—Деньги−15,7 млн ₽Результат дня—С начала года0 ₽');
+    expect(screen.getByLabelText('Итоги портфеля')).toHaveTextContent(
+      'Стоимость—Деньги−15,7 млн ₽Активы—Плечо—активы / СЧАРезультат дня—С начала года0 ₽',
+    );
     const moves = rowsOf('Движения дня');
     expect(moves[2]).toHaveTextContent('Dрасчёты по сделкеgone−20 00011 224 200,00');
     expect(moves[3]).toHaveTextContent('Dперевод: пришло——60 000 000,00');

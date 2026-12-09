@@ -222,7 +222,14 @@ class World:
         assert request.headers["Authorization"] == "Bearer service-token"
         if path == "/instruments":
             summaries = [
-                {"id": i["id"], "secid": i["secid"], "isin": i.get("isin"), "kind": i["kind"]}
+                {
+                    "id": i["id"],
+                    "secid": i["secid"],
+                    "isin": i.get("isin"),
+                    "kind": i["kind"],
+                    # Тип ISS: у ОФЗ код начинается с SU (решение 182).
+                    "iss_type": "ofz_bond" if i["secid"].startswith("SU") else None,
+                }
                 for i in self.instruments.values()
             ]
             return httpx2.Response(200, json=summaries)

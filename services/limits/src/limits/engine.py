@@ -63,6 +63,8 @@ class Figures:
     repo_placed: Decimal
     repo_borrowed: Decimal
     nav: Decimal
+    # Непокрытый минус по счетам; cash — сальдо всех счетов фонда (решение 183).
+    cash_debt: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,15 +186,17 @@ class Usage:
 
 
 def totals(figures: Figures, positions: Sequence[Position]) -> Totals:
-    """Активы и обязательства по составу СЧА; короткая позиция — обязательство."""
+    """Активы и обязательства по составу СЧА; короткая позиция — обязательство.
+
+    Деньги — по счетам (решение 183): минус по одному счёту — обязательство, плюс
+    другого он не гасит. Без разбивки по счетам — по сальдо, как один счёт."""
     longs = sum((p.value for p in positions if p.value > 0), ZERO)
     shorts = sum((-p.value for p in positions if p.value < 0), ZERO)
-    assets = (
-        longs + max(figures.cash, ZERO) + figures.receivable + figures.claims + figures.repo_placed
-    )
+    debt = max(figures.cash_debt, -figures.cash)
+    assets = longs + figures.cash + debt + figures.receivable + figures.claims + figures.repo_placed
     liabilities = (
         shorts
-        + max(-figures.cash, ZERO)
+        + debt
         + figures.payable
         + figures.obligations
         + figures.expenses

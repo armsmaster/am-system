@@ -158,8 +158,21 @@ export interface Line {
   /** Результат дня по бумаге. */
   readonly result: Decimal;
   readonly flags: readonly ValuationFlag[];
+  /** Стоимость позиции: чистая, НКД, купоны и погашение к получению (решение 183). */
+  readonly value: Decimal;
+  /** Доля в СЧА и в активах портфеля, %; null — оценки на день нет. */
+  readonly nav_share: Decimal | null;
+  readonly assets_share: Decimal | null;
   /** ₽ за 1 бп на всю позицию. */
   readonly dv01: Decimal | null;
+  /**
+   * Процентный и кредитный DV01 позиции, ₽ за 1 бп (решение 182): фикс — оба по доходности,
+   * флоатер — до ближайшего купона и по спреду, линкер — 0 и по спреду, у ОФЗ кредитный — 0.
+   */
+  readonly rate_dv01: Decimal | null;
+  readonly rate_dv01_continuous: Decimal | null;
+  readonly credit_dv01: Decimal | null;
+  readonly credit_dv01_continuous: Decimal | null;
   readonly duration: Decimal | null;
   /** yield — по доходности, spread — по спреду (флоатер, линкер). */
   readonly metrics_basis: 'yield' | 'spread' | null;
@@ -286,9 +299,17 @@ export interface Positions extends FundFigures {
   readonly lines: readonly Line[];
   /** Сумма по портфелям, посчитанным на этот день; null — расчёта на день нет. */
   readonly result: DayResult | null;
-  /** DV01 портфеля, ₽ за 1 бп: по доходности — фиксированный купон; по спреду — все облигации. */
-  readonly dv01_yield: Decimal;
-  readonly dv01_spread: Decimal;
+  /** СЧА (у портфеля внутри фонда — его стоимость), активы, обязательства (решение 183). */
+  readonly nav: Decimal;
+  readonly assets: Decimal;
+  readonly liabilities: Decimal;
+  /** Плечо — активы / СЧА; null — СЧА не больше нуля. */
+  readonly leverage: Decimal | null;
+  /** Процентный и кредитный DV01 портфеля, ₽ за 1 бп — порознь; null — не у всех бумаг есть. */
+  readonly rate_dv01: Decimal | null;
+  readonly rate_dv01_continuous: Decimal | null;
+  readonly credit_dv01: Decimal | null;
+  readonly credit_dv01_continuous: Decimal | null;
   /** Открытые сделки РЕПО на дату. */
   readonly repos: readonly RepoLine[];
   /** Бумаги, которых в позиции уже нет: результат за периоды одной суммой. */

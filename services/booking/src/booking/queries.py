@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
@@ -140,8 +140,18 @@ class PositionLine:
         return sorted({f for v in self.valuations for f in v.flags})
 
     @property
+    def value(self) -> Decimal:
+        """Стоимость позиции: чистая, НКД, купоны и погашение к получению; короткая — минус."""
+        return self.total("value")
+
+    @property
     def dv01(self) -> Decimal | None:
         return None if self.metrics is None else self.trade_quantity * self.metrics.dv01
+
+    def sensitivity(self, name: str) -> Decimal | None:
+        """DV01 позиции по полю метрик бумаги: rate_dv01, credit_dv01… (решение 182)."""
+        per_bond = None if self.metrics is None else getattr(self.metrics, name)
+        return None if per_bond is None else self.trade_quantity * per_bond
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,19 +196,59 @@ class PositionsView:
     def flags(self) -> list[Flag]:
         return sorted({f for r in self.results for f in r.flags})
 
-    def dv01(self, basis: str | None = None) -> Decimal:
-        """DV01 портфеля: по доходности — облигации с фиксированным купоном;
-        без основания — по спреду, все облигации (у фиксированного купона это то же)."""
-        return sum(
-            (
-                line.dv01
-                for line in self.lines
-                if line.dv01 is not None
-                and line.metrics is not None
-                and (basis is None or line.metrics.basis == basis)
-            ),
-            ZERO,
+    def sensitivity(self, name: str) -> Decimal | None:
+        """DV01 портфеля — сумма по позициям, процентный и кредитный отдельно
+        (решение 182): у фикса оба риска в одной доходности, складывать их нельзя.
+        Бумага с расчётом, но без этого DV01, — суммы нет: она была бы неполной."""
+        found = [line.sensitivity(name) for line in self.lines if line.metrics is not None]
+        if any(v is None for v in found):
+            return None
+        return sum((v for v in found if v is not None), ZERO)
+
+    @property
+    def counted(self) -> list[PortfolioState]:
+        """Портфели, оценённые на этот день: из них СЧА, активы и плечо."""
+        return [p for p in self.portfolios if p.result is not None and p.as_of == self.day]
+
+    @property
+    def nav(self) -> Decimal:
+        """СЧА — у фонда; у портфеля внутри фонда — его стоимость, часть СЧА."""
+        return self.result("value")
+
+    @property
+    def assets(self) -> Decimal:
+        """Активы — стоимость имущества до вычета обязательств (design/09, решение 183):
+        длинные позиции, деньги по счетам без минуса, к получению по сделкам, требования
+        к пайщикам, обратное РЕПО с процентами."""
+        counted = self.counted
+        cash, _ = cash_split((p.portfolio, p.cash) for p in counted)
+        return (
+            sum((max(line.value, ZERO) for line in self.lines), ZERO)
+            + cash
+            + sum((cast(DayResult, p.result).receivable for p in counted), ZERO)
+            + sum((p.claims for p in counted), ZERO)
+            + sum((r.position.value for r in self.repos if not r.position.direct), ZERO)
         )
+
+    @property
+    def leverage(self) -> Decimal | None:
+        """Плечо — активы / СЧА; СЧА не больше нуля — плеча нет."""
+        nav = self.nav
+        return self.assets / nav if nav > 0 else None
+
+
+def cash_split(balances: Iterable[tuple[PortfolioRef, Decimal]]) -> tuple[Decimal, Decimal]:
+    """Деньги по счетам (решение 183): остатки портфелей одного счёта складываются,
+    плюс по счёту — актив, минус — непокрытый, обязательство перед брокером. Портфель
+    без счёта — сам себе счёт. Возвращает (сумма плюсов, сумма минусов без знака)."""
+    accounts: dict[UUID, Decimal] = {}
+    for ref, cash in balances:
+        key = ref.account_id or ref.id
+        accounts[key] = accounts.get(key, ZERO) + cash
+    return (
+        sum((max(v, ZERO) for v in accounts.values()), ZERO),
+        sum((max(-v, ZERO) for v in accounts.values()), ZERO),
+    )
 
 
 async def positions(
@@ -209,10 +259,12 @@ async def positions(
     *,
     now: datetime,
     marketdata: MarketdataClient | None = None,
+    refdata: RefdataClient | None = None,
 ) -> PositionsView | None:
     """Позиции портфеля на конец дня; compound — сумма по уникальным physical-потомкам.
 
-    С ``marketdata`` — сегодня по текущим ценам и DV01 с дюрацией по бумагам.
+    С ``marketdata`` — сегодня по текущим ценам и DV01 с дюрацией по бумагам;
+    ``refdata`` называет ОФЗ — у них кредитный DV01 ноль (решение 182).
     """
     portfolio = visible.get(portfolio_id)
     if portfolio is None:
@@ -254,11 +306,13 @@ async def positions(
             ).valuations.append(valuation)
     names = await repo.instruments_named(lines)
     at = now if day == today else datetime.combine(day, time.max, tzinfo=MOSCOW)
+    # Без справочника не знаем, какие бумаги ОФЗ: кредитный DV01 не показываем.
+    ofz = await _ofz(refdata) if marketdata is not None and refdata is not None else None
     for instrument_id, line in lines.items():
         # Позиция есть только по бумагам из сделок и переводов — имя есть всегда.
         line.secid, line.short_name = names[instrument_id].secid, names[instrument_id].short_name
         if marketdata is not None and line.kind == "bond" and line.trade_quantity:
-            line.metrics = await marketdata.metrics(instrument_id, at)
+            line.metrics = _credit(await marketdata.metrics(instrument_id, at), instrument_id, ofz)
     deals = await repo.trades_by_id(r.id for _, r in open_repos)
     today_valuations = [v for line in lines.values() for v in line.valuations]
     totals = await period_results(repo, [p.id for p in physical], day, today_valuations)
@@ -271,6 +325,26 @@ async def positions(
         [RepoLine(ref, r, deals[r.id]) for ref, r in open_repos],
         closed,
     )
+
+
+async def _ofz(refdata: RefdataClient) -> set[UUID] | None:
+    """ОФЗ по справочнику; справочник недоступен — None: какие бумаги ОФЗ, не знаем."""
+    try:
+        return await refdata.ofz()
+    except ServiceUnavailableError:
+        return None
+
+
+def _credit(metrics: Metrics | None, instrument_id: UUID, ofz: set[UUID] | None) -> Metrics | None:
+    """Кредитный DV01 ОФЗ — ноль: государство в рублях без кредитного риска (решение 182).
+    Неизвестно, ОФЗ ли бумага, — кредитный DV01 не показываем, чтобы не ошибиться."""
+    if metrics is None:
+        return None
+    if ofz is None:
+        return replace(metrics, credit_dv01=None, credit_dv01_continuous=None)
+    if instrument_id in ofz:
+        return replace(metrics, credit_dv01=ZERO, credit_dv01_continuous=ZERO)
+    return metrics
 
 
 def _spread_periods(
@@ -884,6 +958,9 @@ class NavDay:
     flags: list[Flag]
     repo_placed: Decimal = ZERO  # размещено в обратное РЕПО, с процентами
     repo_borrowed: Decimal = ZERO  # привлечено в прямое РЕПО, с процентами
+    # Непокрытый минус по счетам — обязательство; ``cash`` — сальдо всех счетов, минус
+    # по одному счёту в нём гасит плюс другого (решение 183).
+    cash_debt: Decimal = ZERO
     # Разовые списания дня, известные по операциям фонда: начисленные расходы и разница
     # при выплате вознаграждения сверх начисленного (решение 172). Меньше начисленного —
     # со знаком минус.
@@ -926,18 +1003,18 @@ async def nav(
     snapshots = await repo.snapshots_between([p.id for p in physical], first, last)
     today = now.astimezone(MOSCOW).date()
     states = [(s, from_json(s.state)) for s in snapshots]
+    refs = {p.id: p for p in physical}
     if marketdata is not None and any(s.day == today for s, _ in states):
-        refs = {p.id: p for p in physical}
         remarked = await _remarked(
             [(refs[s.portfolio_id], state) for s, state in states], marketdata, today
         )
         states = [
             (s, cast(State, state)) for (s, _), (_, state) in zip(states, remarked, strict=True)
         ]
-    by_day: dict[date, list[State]] = {}
+    by_day: dict[date, list[tuple[PortfolioRef, State]]] = {}
     for snapshot, state in states:
         if state.result is not None:
-            by_day.setdefault(snapshot.day, []).append(state)
+            by_day.setdefault(snapshot.day, []).append((refs[snapshot.portfolio_id], state))
     waiting = await repo.waiting([fund.id])
     return NavView(
         fund=fund,
@@ -948,7 +1025,8 @@ async def nav(
     )
 
 
-def _nav_day(day: date, states: list[State]) -> NavDay:
+def _nav_day(day: date, found: list[tuple[PortfolioRef, State]]) -> NavDay:
+    states = [state for _, state in found]
     results = [cast(DayResult, s.result) for s in states]
     values = [v for s in states for v in s.valuations.values()]
     fees_today: dict[str, Decimal] = {}
@@ -965,6 +1043,7 @@ def _nav_day(day: date, states: list[State]) -> NavDay:
         nav=sum((r.value for r in results), ZERO),
         units=sum((s.units for s in states), ZERO),
         cash=sum((s.cash for s in states), ZERO),
+        cash_debt=cash_split((ref, state.cash) for ref, state in found)[1],
         clean=sum((v.clean for v in values), ZERO),
         accrued=sum((v.accrued_value + v.coupon_due for v in values), ZERO),
         principal_due=sum((v.principal_due for v in values), ZERO),

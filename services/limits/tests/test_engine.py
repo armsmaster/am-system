@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ from limits.engine import (
     Rated,
     Status,
     evaluate,
+    totals,
 )
 from limits.model import SetBody
 
@@ -135,6 +137,17 @@ def run(
     set_body: SetBody, positions: list[Position], deals: list[Deal] | None = None, nav: str = "100"
 ) -> list[Any]:
     return evaluate(set_body, figures(nav), positions, deals or [], ATTRIBUTES).checks
+
+
+def test_a_minus_on_one_account_is_a_liability_and_keeps_the_other_account_whole() -> None:
+    # Банк +100, брокер −30: сальдо 70, минус по счёту — 30 (решение 183).
+    split = replace(figures(nav="370", cash="70"), cash_debt=Decimal(30))
+    found = totals(split, [position(CORP, "CORP", "300")])
+    assert (found.assets, found.liabilities) == (Decimal(400), Decimal(30))
+    assert found.leverage == Decimal(400) / Decimal(370)
+    # Без разбивки по счетам — по сальдо, как один счёт: минус фонда — обязательство.
+    whole = totals(figures(nav="270", cash="-30"), [position(CORP, "CORP", "300")])
+    assert (whole.assets, whole.liabilities) == (Decimal(300), Decimal(30))
 
 
 def test_metrics_without_data() -> None:

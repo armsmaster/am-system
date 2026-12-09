@@ -114,6 +114,7 @@ class InstrumentSummary(BaseModel):
     floater_margin_bp: Decimal | None = None  # спред к базе, бп
     maturity_date: date | None = None
     next_offer_date: date | None = None  # ближайшая будущая оферта
+    iss_type: str | None = None  # тип бумаги ISS: ofz_bond, exchange_bond…
 
 
 class VersionHeader(BaseModel):
@@ -136,7 +137,6 @@ class InstrumentOut(InstrumentSummary):
     versions: list[VersionHeader]
     alerts: list[Alert]
     issuer: IssuerRef | None = None
-    iss_type: str | None = None  # тип бумаги ISS: ofz_bond, exchange_bond…
 
 
 class LoadIn(BaseModel):
@@ -803,6 +803,7 @@ def _summary(
         added_by=record.added_by,
         last_synced_at=record.last_synced_at,
         last_sync_error=record.last_sync_error,
+        iss_type=record.iss_type,
     )
     # Ставка — ближайшего купона, у которого она известна; нет такого — последнего известного.
     known = [c for c in params.coupons if c.rate is not None]
@@ -959,7 +960,6 @@ async def _instrument_out(session: DbSession, instrument_id: UUID) -> Instrument
     current = versions[-1]
     return InstrumentOut(
         issuer=await _issuer_ref(repo, record.issuer_id),
-        iss_type=record.iss_type,
         **_summary(record, current.params, None, moscow_now().date()).model_dump(),
         current=current,
         versions=[

@@ -213,8 +213,14 @@ class TradeDesk:
                     "concurrent_import",
                     "Эту сделку только что загрузил другой пакет — повторите пакет.",
                 )
+            # Новая сделка списывает комиссию в дату сделки (решение 184).
             version = self._version(
-                trade_id, 1, status=ENTERED, values=values, comment=entry.comment, now=now
+                trade_id,
+                1,
+                status=ENTERED,
+                values={**values, "fee_on_trade_date": True},
+                comment=entry.comment,
+                now=now,
             )
             await self._repo.add_version(version)
             await self._repo.mark_dirty(values["fund_id"], values["trade_date"], now)
@@ -244,11 +250,13 @@ class TradeDesk:
             since = min(before.trade_date, values["trade_date"])
             for fund_id in {before.fund_id, values["fund_id"]}:
                 await self._repo.ensure_open(fund_id, since, CHANGE)
+            # Правка не меняет, когда списывается комиссия: у сделки, введённой до
+            # решения 184, — по-прежнему в дату расчётов.
             version = self._version(
                 trade_id,
                 before.number + 1,
                 status=ENTERED,
-                values=values,
+                values={**values, "fee_on_trade_date": before.fee_on_trade_date},
                 comment=entry.comment,
                 now=now,
             )

@@ -260,6 +260,13 @@ async def test_key_rate_floater(api: Api, resources: Resources, world: World) ->
     assert spread["yield_percent"] == "15.724468"
     # Для лимитов — дюрация до купона 12.11: 14 дней от расчётов 29.10, прогноз КС 14% + 1,3%.
     assert spread["reset_duration"] == "0.032946"
+    # DV01 по ставке — та же дюрация × грязная цена 1 007,41 ₽ (100,07% и НКД 6,71 ₽) / 10 000;
+    # в непрерывном измерении дюрация — 14/365 года (решение 182).
+    assert spread["reset_dv01"] == "0.003319"
+    assert (spread["continuous"]["reset_duration"], spread["continuous"]["reset_dv01"]) == (
+        "0.038356",
+        "0.003864",
+    )
     continuous_spread(spread)
 
 
@@ -336,7 +343,8 @@ async def test_veb_linker(api_now: Api, resources: Resources) -> None:
         "2.188054",
         "0.234609",
     )
-    assert spread["reset_duration"] is None
+    assert (spread["reset_duration"], spread["reset_dv01"]) == (None, None)
+    assert spread["continuous"]["reset_dv01"] is None
     continuous_spread(spread)
     # «Что если»: цена по спреду — обратная задача.
     back = api_now.analytics(LINKER, spread="224.8461")["price"]["clean"]

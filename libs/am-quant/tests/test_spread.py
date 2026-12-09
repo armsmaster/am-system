@@ -13,6 +13,7 @@ from am_quant.spread import (
     linker_flows,
     linker_spread,
     reset_duration,
+    reset_risk,
 )
 
 SETTLE = date(2026, 10, 29)
@@ -154,6 +155,17 @@ def test_reset_duration_takes_the_announced_coupon() -> None:
     assert by_rate < reset_duration(MONTHLY, settle, KEY_RATE, frequency=12)
     # 16,44 ₽ за 30 дней на 1 000 ₽ — 20% годовых: как объявленная ставка 20%.
     assert round(by_amount, 4) == round(by_rate, 4)
+
+
+def test_reset_dv01_is_the_duration_to_the_coupon_times_the_dirty_price() -> None:
+    # Эмитент А: t = 20/365, MD = t / 1,1642 = 0,047066; грязная цена 1 007,41 ₽.
+    found = reset_risk(MONTHLY, date(2026, 11, 11), KEY_RATE, Decimal("1007.41"), frequency=12)
+
+    assert round(found.modified, 6) == Decimal("0.047066")
+    assert round(found.dv01, 6) == Decimal("0.004742")  # 0,047066 × 1 007,41 / 10 000
+    # В непрерывном измерении дюрация — сами 20/365 года.
+    assert round(found.continuous, 6) == Decimal("0.054795")
+    assert round(found.continuous_dv01, 6) == Decimal("0.005520")
 
 
 def test_reset_duration_without_frequency_and_without_coupons() -> None:

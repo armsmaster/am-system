@@ -34,6 +34,7 @@ from am_quant.bond import (
 from am_quant.fixed import YieldResult, price_at_yield, yield_to
 from am_quant.spread import (
     FloaterTerms,
+    ResetRisk,
     SpreadResult,
     floater_flows,
     floater_spread,
@@ -41,7 +42,7 @@ from am_quant.spread import (
     linker_spread,
     price_at_continuous_spread,
     price_at_spread,
-    reset_duration,
+    reset_risk,
 )
 from am_quant.yields import from_continuous
 from marketdata.funding import HISTORY_DAYS, Funding, estimate
@@ -122,8 +123,9 @@ class SpreadView:
     funding: Funding  # оценка текущей RUONIA: КС + базис (решение 157)
     index: RatePoint | None  # ставка индекса флоатера на КС или RUSFAR; на RUONIA — оценка выше
     terms: Terms
-    # Модифицированная дюрация до ближайшего купона — для лимитов (design/09); у линкера — нет.
-    reset_duration: Decimal | None = None
+    # Флоатер: дюрация и DV01 до ближайшего купона — процентный риск и лимиты (design/09,
+    # решение 182); у линкера — нет.
+    reset: ResetRisk | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,5 +440,5 @@ def _spread(setup: _Setup, dirty: Decimal) -> SpreadView:
         funding,
         setup.index,
         terms,
-        reset_duration(terms.bond, setup.settle, floater, terms.frequency),
+        reset_risk(terms.bond, setup.settle, floater, dirty, terms.frequency),
     )

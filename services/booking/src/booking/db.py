@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     Date,
@@ -29,6 +30,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -89,6 +91,9 @@ trade_version = Table(
     Column("accrued", Numeric(18, 2)),  # облигация: НКД на бумагу
     Column("amount", Numeric(20, 2), nullable=False),
     Column("fee", Numeric(18, 2), nullable=False),
+    # Когда списывается комиссия (решение 184): в дату сделки; сделки, введённые
+    # до решения, — в дату расчётов (у РЕПО — первой части), и так во всех их версиях.
+    Column("fee_on_trade_date", Boolean, nullable=False, server_default=true()),
     Column("trade_at", DateTime(timezone=True), nullable=False),
     Column("trade_date", Date, nullable=False),  # по Москве
     Column("settle_date", Date, nullable=False),

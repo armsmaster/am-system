@@ -77,10 +77,18 @@ class Trade:
     trade_at: datetime
     trade_date: date
     settle_date: date
+    # Комиссия уходит с денег в дату сделки (решение 184); сделки, введённые раньше, —
+    # в дату расчётов.
+    fee_on_trade_date: bool = False
 
     @property
     def signed(self) -> int:
         return self.quantity if self.side is Side.BUY else -self.quantity
+
+    @property
+    def fee_date(self) -> date:
+        """Когда комиссия уходит с денег."""
+        return self.trade_date if self.fee_on_trade_date else self.settle_date
 
 
 def trade_amount(
@@ -237,6 +245,13 @@ class Repo:
     second_amount: Decimal
     fee: Decimal = ZERO
     contributions: tuple[Contribution, ...] = ()
+    # Комиссия — в дату сделки (решение 184); введённые раньше — в первой части.
+    fee_on_trade_date: bool = False
+
+    @property
+    def fee_date(self) -> date:
+        """Когда комиссия уходит с денег."""
+        return self.trade_date if self.fee_on_trade_date else self.first_date
 
     @property
     def first_cash(self) -> Decimal:
@@ -646,6 +661,9 @@ def _open(previous: State, trades: Iterable[Trade], repos: Iterable[Repo] = ()) 
     work.cash = _settle(
         work.holdings, [t for t in todays if t.settle_date == day], work.cash, work.movements
     )
+    work.cash = _pay_fees(
+        [t for t in work.traded if t.fee_on_trade_date], work.cash, work.movements
+    )
     for repo in _ordered_repos(work.repos):
         _repo_day(work, repo)
     return work
@@ -661,8 +679,8 @@ def _repo_day(work: _Day, repo: Repo) -> None:
     legs: list[tuple[MovementKind, Decimal, int, UUID | None]] = []
     if repo.first_date == day:
         legs.append((MovementKind.REPO_FIRST, repo.first_cash, repo.first_bonds, None))
-        if repo.fee:
-            legs.append((MovementKind.FEE, -repo.fee, 0, None))
+    if repo.fee and repo.fee_date == day:
+        legs.append((MovementKind.FEE, -repo.fee, 0, None))
     legs += [
         (MovementKind.REPO_CONTRIBUTION, c.cash, c.quantity, c.id)
         for c in repo.active()
@@ -806,9 +824,10 @@ def _appraise(
     receivable = sum((t.amount for t in work.unsettled if t.side is Side.SELL), ZERO)
     payable = (
         sum((t.amount for t in work.unsettled if t.side is Side.BUY), ZERO)
-        + sum((t.fee for t in work.unsettled), ZERO)
-        # Комиссия РЕПО — расход в дату сделки, деньги — в первой части (решение 105).
-        + sum((r.fee for r in work.repos if r.trade_date <= work.day < r.first_date), ZERO)
+        # Комиссия — расход в дату сделки; пока не списана с денег — к уплате (решения
+        # 105, 184).
+        + sum((t.fee for t in work.unsettled if work.day < t.fee_date), ZERO)
+        + sum((r.fee for r in work.repos if r.trade_date <= work.day < r.fee_date), ZERO)
     )
     yesterday = work.day - timedelta(days=1)
     values = list(valuations.values())
@@ -1314,7 +1333,7 @@ def _trade_day(
 def _settle(
     holdings: dict[UUID, Holding], trades: Iterable[Trade], cash: Decimal, movements: list[Movement]
 ) -> Decimal:
-    """Расчёты по сделкам: бумаги на счёте депо, деньги, комиссия."""
+    """Расчёты по сделкам: бумаги на счёте депо, деньги; комиссия — у сделок до решения 184."""
     for trade in _ordered(trades):
         current = _holding(holdings, trade)
         holdings[trade.instrument_id] = replace(
@@ -1325,6 +1344,15 @@ def _settle(
         movements.append(
             Movement(MovementKind.SETTLEMENT, trade.instrument_id, trade.id, trade.signed, money)
         )
+        if not trade.fee_on_trade_date:
+            cash = _pay_fees([trade], cash, movements)
+    return cash
+
+
+def _pay_fees(trades: Iterable[Trade], cash: Decimal, movements: list[Movement]) -> Decimal:
+    """Комиссии сделок — с денег: в дату сделки (решение 184) или, у сделок, введённых
+    раньше, в дату расчётов — сразу за расчётами."""
+    for trade in _ordered(trades):
         if trade.fee:
             cash -= trade.fee
             movements.append(

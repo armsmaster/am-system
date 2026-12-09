@@ -231,7 +231,18 @@ def test_positions_with_valuation_and_dv01(trader: Api) -> None:
         "6.82",
     )
     assert ofz["dv01_continuous"] == "11337.00"  # 30 000 × 0,3779
-    assert (monday["dv01_yield"], monday["dv01_spread"]) == ("9780.00", "9780.00")
+    # Процентный и кредитный DV01 порознь (решение 182): у ОФЗ кредитного риска нет.
+    assert (ofz["rate_dv01"], ofz["rate_dv01_continuous"]) == ("9780.00", "11337.00")
+    assert (ofz["credit_dv01"], ofz["credit_dv01_continuous"]) == ("0.00", "0.00")
+    assert (monday["rate_dv01"], monday["credit_dv01"]) == ("9780.00", "0.00")
+    # Активы (решение 183): бумаги 16 842 300, деньги 31 999 500 и к получению по продаже
+    # 11 224 200 — обязательств нет, плечо 1. Доля ОФЗ — 16 842 300 / 60 066 000.
+    assert numbers(monday, "nav", "assets", "liabilities", "leverage") == money(
+        60_066_000, 60_066_000, 0, 1
+    )
+    assert numbers(ofz, "value", "nav_share", "assets_share") == money(
+        16_842_300, "28.0397", "28.0397"
+    )
     result = monday["result"]
     assert numbers(result, "total", "receivable", "value") == money(
         41_000,
@@ -377,6 +388,69 @@ def test_today_is_valued_at_the_current_price(trader: Api, world: World) -> None
     assert Decimal(found["days"][0]["total"]) == 6_000
 
 
+@pytest.mark.usefixtures("week")
+async def test_fund_assets_and_leverage(trader: Api, ops: Api, resources: Resources) -> None:
+    management(ops)
+    await recalc(resources)
+
+    monday = trader.ok("GET", "/positions", portfolio_id=str(FUND), date="2026-11-30")
+
+    # Активы фонда: бумаги 16 842 300, деньги 71 999 500, к получению 11 224 200.
+    # Обязательство — начисленное вознаграждение 20 552,06: СЧА — 100 045 447,94 (таблица
+    # методики), плечо — 100 066 000 / 100 045 447,94.
+    assert numbers(monday, "assets", "liabilities", "nav", "leverage") == money(
+        100_066_000, "20552.06", "100045447.94", "1.0002"
+    )
+    [ofz] = monday["lines"]
+    assert numbers(ofz, "nav_share", "assets_share") == money("16.8346", "16.8312")
+
+
+@pytest.mark.usefixtures("week")
+async def test_a_minus_on_the_broker_account_does_not_eat_the_bank_account(
+    trader: Api, resources: Resources
+) -> None:
+    # Покупка сверх денег брокерского счёта: 01.12 он уходит в минус, банк фонда — в плюсе.
+    trader.ok(
+        "POST",
+        "/trades",
+        trade(quantity=100_000, trade_at="2026-11-30T15:00:00+03:00", settle_date="2026-12-01"),
+    )
+    await recalc(resources)
+
+    found = trader.ok("GET", "/positions", portfolio_id=str(FUND), date="2026-12-01")
+
+    cash = {p["code"]: Decimal(p["cash"]) for p in found["portfolios"]}
+    assert cash["OPIF1-BONDS"] < 0 < cash["OPIF1-TREASURY"]
+    # Деньги в активах — только плюс банка; минус брокера — обязательство (решение 183).
+    longs = sum((Decimal(line["value"]) for line in found["lines"]), Decimal(0))
+    receivable = Decimal(found["result"]["receivable"])
+    assert Decimal(found["assets"]) == longs + cash["OPIF1-TREASURY"] + receivable
+    assert Decimal(found["liabilities"]) == Decimal(found["assets"]) - Decimal(found["nav"])
+    assert Decimal(found["liabilities"]) >= -cash["OPIF1-BONDS"]
+    # СЧА отдаёт минус по счетам отдельно — по нему считает активы сервис лимитов.
+    [day] = nav_of(trader, "2026-12-01", "2026-12-01")["days"]
+    assert (Decimal(day["cash"]), Decimal(day["cash_debt"])) == (
+        sum(cash.values(), Decimal(0)),
+        -cash["OPIF1-BONDS"],
+    )
+
+
+@pytest.mark.usefixtures("week")
+def test_without_refdata_credit_dv01_is_not_shown(trader: Api, world: World) -> None:
+    # Справочник не сказал, ОФЗ ли бумага, — кредитный DV01 не показываем, чтобы не ошибиться.
+    world.down.add("refdata")
+
+    monday = trader.ok("GET", "/positions", portfolio_id=str(BONDS), date="2026-11-30")
+
+    [ofz] = monday["lines"]
+    assert (ofz["rate_dv01"], ofz["credit_dv01"], ofz["credit_dv01_continuous"]) == (
+        "9780.00",
+        None,
+        None,
+    )
+    assert (monday["rate_dv01"], monday["credit_dv01"]) == ("9780.00", None)
+
+
 async def test_no_price_values_at_cost(trader: Api, resources: Resources) -> None:
     trader.ok("POST", "/trades", trade())
     await recalc(resources)
@@ -386,7 +460,7 @@ async def test_no_price_values_at_cost(trader: Api, resources: Resources) -> Non
     # Цены не было ни разу — по цене покупки, оценка помечена неполной (решение 103).
     assert (ofz["price"], ofz["clean"], ofz["flags"]) == (None, "26250000.00", ["no_price"])
     assert friday["result"]["flags"] == ["no_price"]
-    assert (ofz["dv01"], friday["dv01_spread"]) == (None, "0.00")
+    assert (ofz["dv01"], friday["rate_dv01"], friday["credit_dv01"]) == (None, "0.00", "0.00")
 
 
 @pytest.mark.parametrize(
@@ -830,7 +904,32 @@ async def test_floater_coupon_forecast_in_the_ladder(
             settle_date="2026-12-02",
         ),
     )
+    world.metrics[FLOATER] = {
+        "type": "floater",
+        "spread": {
+            "spread_bp": "130",
+            "spread_duration": "4.8",
+            "spread_dv01": "0.48",
+            "reset_duration": "0.0329",
+            "reset_dv01": "0.0033",
+            "continuous": {
+                "spread_bp": "121",
+                "spread_duration": "4.7",
+                "spread_dv01": "0.47",
+                "reset_dv01": "0.0034",
+            },
+        },
+        "yields": [],
+    }
     await recalc(resources)
+    # Флоатер — не ОФЗ (решение 182): DV01 ставки — до купона 14.12, 5 000 × 0,0033;
+    # кредитный — по спреду, 5 000 × 0,48. Портфель складывает каждый риск отдельно.
+    wednesday = trader.ok("GET", "/positions", portfolio_id=str(BONDS), date="2026-12-02")
+    [floater] = [line for line in wednesday["lines"] if line["instrument_id"] == str(FLOATER)]
+    assert numbers(
+        floater, "rate_dv01", "rate_dv01_continuous", "credit_dv01", "credit_dv01_continuous"
+    ) == money("16.50", "17.00", "2400.00", "2350.00")
+    assert numbers(wednesday, "rate_dv01", "credit_dv01") == money("9796.50", "2400.00")
     ladder = trader.ok("GET", "/ladder", account_id=str(BONDS_ACCOUNT))
     coupon = [
         (d["date"], m["kind"], m["cash"])

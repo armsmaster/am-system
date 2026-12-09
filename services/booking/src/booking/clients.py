@@ -74,6 +74,9 @@ class _ServiceClient(_Client):
         return await self._get(path, f"Bearer {token}", missing_ok=missing_ok, **params)
 
 
+OFZ = "ofz_bond"  # тип бумаги ISS у ОФЗ
+
+
 class RefdataClient(_ServiceClient):
     service = "refdata"
 
@@ -123,6 +126,11 @@ class RefdataClient(_ServiceClient):
             for code in (item["secid"], item["isin"])
             if code
         }
+
+    async def ofz(self) -> set[UUID]:
+        """ОФЗ справочника — по типу бумаги ISS: у них нет кредитного риска (решение 182)."""
+        payload = cast(list[dict[str, Any]], await self._service_get("/instruments"))
+        return {UUID(item["id"]) for item in payload if item.get("iss_type") == OFZ}
 
     async def kinds(self) -> dict[str, str]:
         """Вид бумаги по коду — SECID и ISIN в верхнем регистре: bond или fund_share."""
@@ -200,6 +208,9 @@ class MarketdataClient(_ServiceClient):
             spread = found["spread"]
             reset = spread.get("reset_duration")
             smooth = spread.get("continuous") or {}
+            # Процентный риск (решение 182): флоатер — до ближайшего купона, линкер — нет:
+            # номинал догоняет RUONIA каждый день.
+            linker = kind == "linker"
             return Metrics(
                 "spread",
                 Decimal(spread["spread_dv01"]),
@@ -210,20 +221,31 @@ class MarketdataClient(_ServiceClient):
                 spread_continuous_bp=_decimal(smooth.get("spread_bp")),
                 duration_continuous=_decimal(smooth.get("spread_duration")),
                 dv01_continuous=_decimal(smooth.get("spread_dv01")),
+                rate_dv01=Decimal(0) if linker else _decimal(spread.get("reset_dv01")),
+                rate_dv01_continuous=Decimal(0) if linker else _decimal(smooth.get("reset_dv01")),
+                credit_dv01=Decimal(spread["spread_dv01"]),
+                credit_dv01_continuous=_decimal(smooth.get("spread_dv01")),
                 **_horizon(spread.get("horizon")),
             )
         for item in found["yields"]:
             if item["dv01"] is not None:
                 smooth = item.get("continuous") or {}
+                dv01, dv01_continuous = Decimal(item["dv01"]), _decimal(smooth.get("dv01"))
+                # Фикс: доходность — ставка плюс спред, 1 бп любой из них двигает цену
+                # одинаково — процентный и кредитный DV01 равны (решение 182).
                 return Metrics(
                     "yield",
-                    Decimal(item["dv01"]),
+                    dv01,
                     Decimal(item["modified_duration"]),
                     bond_type=kind,
                     yield_percent=_decimal(item.get("yield_percent")),
                     yield_continuous=_decimal(smooth.get("yield_percent")),
                     duration_continuous=_decimal(smooth.get("modified_duration")),
-                    dv01_continuous=_decimal(smooth.get("dv01")),
+                    dv01_continuous=dv01_continuous,
+                    rate_dv01=dv01,
+                    rate_dv01_continuous=dv01_continuous,
+                    credit_dv01=dv01,
+                    credit_dv01_continuous=dv01_continuous,
                     **_horizon(item.get("horizon")),
                 )
         return None
@@ -250,6 +272,14 @@ class Metrics:
     # То же в непрерывной капитализации: модифицированная дюрация — дюрация Маколея.
     duration_continuous: Decimal | None = None
     dv01_continuous: Decimal | None = None  # ₽ на бумагу за 1 бп
+    # Процентный DV01 (решение 182), ₽ на бумагу за 1 бп ставки: фикс — по доходности,
+    # флоатер — до ближайшего купона, линкер — 0.
+    rate_dv01: Decimal | None = None
+    rate_dv01_continuous: Decimal | None = None
+    # Кредитный DV01, ₽ на бумагу за 1 бп спреда: фикс — по доходности, флоатер и линкер —
+    # по спреду над фондированием; у ОФЗ кредитного риска нет — 0 (ставит сервис сделок).
+    credit_dv01: Decimal | None = None
+    credit_dv01_continuous: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)

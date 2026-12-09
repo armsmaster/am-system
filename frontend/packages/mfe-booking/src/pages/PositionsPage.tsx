@@ -23,7 +23,7 @@ import {
 import {
   classColumn,
   COLUMNS_KEY,
-  dv01Of,
+  fixed,
   GROUP_KEY,
   groupLines,
   makeRefs,
@@ -36,6 +36,7 @@ import {
   parseMeasure,
   parseSize,
   parseView,
+  portfolioDv01,
   presetColumns,
   previousMonthEnd,
   previousQuarterEnd,
@@ -361,11 +362,14 @@ function PositionsView({
   );
 }
 
-/** Стоимость, деньги, результат дня и с начала года, DV01 — плитками над таблицами. */
+/**
+ * Стоимость, деньги, активы и плечо, результат дня и с начала года, DV01 ставки
+ * и кредитный — плитками над таблицами (решения 182, 183).
+ */
 function Tiles({ view, measure }: { readonly view: Positions; readonly measure: Measure }) {
   const { result } = view;
   const year = sumMoney([...view.lines.map((line) => line.periods.year.result), view.closed.year.result]);
-  const dv01 = sumMoney(view.lines.map((line) => dv01Of(line, measure) ?? '0'));
+  const note = measure === 'annual' ? 'годовая' : 'непрерывная';
   return (
     <dl className="tiles positions-tiles" aria-label="Итоги портфеля">
       <div className="tile">
@@ -375,6 +379,20 @@ function Tiles({ view, measure }: { readonly view: Positions; readonly measure: 
       <div className="tile">
         <dt>Деньги</dt>
         <dd>{shortMoney(view.cash)}</dd>
+      </div>
+      <div className="tile" title="Стоимость имущества до вычета обязательств: РЕПО, минуса по счетам, расчётов">
+        <dt>Активы</dt>
+        <dd>
+          {result === null ? '—' : shortMoney(view.assets)}
+          {result !== null && <div className="subline">обязательства {shortMoney(view.liabilities)}</div>}
+        </dd>
+      </div>
+      <div className="tile">
+        <dt>Плечо</dt>
+        <dd>
+          {view.leverage === null ? '—' : fixed(view.leverage, 2)}
+          <div className="subline">активы / СЧА</div>
+        </dd>
       </div>
       <div className="tile">
         <dt>Результат дня</dt>
@@ -387,14 +405,41 @@ function Tiles({ view, measure }: { readonly view: Positions; readonly measure: 
           <div className="subline">по бумагам</div>
         </dd>
       </div>
-      <div className="tile">
-        <dt>DV01</dt>
-        <dd>
-          {shortMoney(dv01)}
-          <div className="subline">за 1 бп, {measure === 'annual' ? 'годовая' : 'непрерывная'}</div>
-        </dd>
-      </div>
+      <Dv01Tile
+        label="DV01 ставки"
+        value={portfolioDv01(view, 'rate', measure)}
+        note={note}
+        title="Рост ставок на 1 бп: фикс — по доходности, флоатер — до ближайшего купона, линкер — 0"
+      />
+      <Dv01Tile
+        label="DV01 кредитный"
+        value={portfolioDv01(view, 'credit', measure)}
+        note={note}
+        title="Рост кредитного спреда на 1 бп; у ОФЗ кредитного риска нет. С DV01 ставки не складывается"
+      />
     </dl>
+  );
+}
+
+function Dv01Tile({
+  label,
+  value,
+  note,
+  title,
+}: {
+  readonly label: string;
+  readonly value: string | null;
+  readonly note: string;
+  readonly title: string;
+}) {
+  return (
+    <div className="tile" title={title}>
+      <dt>{label}</dt>
+      <dd>
+        {value === null ? '—' : shortMoney(value)}
+        <div className="subline">за 1 бп, {note}</div>
+      </dd>
+    </div>
   );
 }
 

@@ -62,7 +62,7 @@ Authorization: Bearer <access_token>
     {
       "account": "OPIF1-BROKER",
       "date": "2026-11-30",
-      "opening_cash": 60000000.00,
+      "opening_cash": 59997199.95,
       "closing_cash": 31996699.95,
       "trades": [
         {
@@ -78,8 +78,7 @@ Authorization: Bearer <access_token>
         }
       ],
       "movements": [
-        { "kind": "settlement", "trade": "1000000001", "amount": -28000500.00 },
-        { "kind": "fee", "trade": "1000000001", "amount": -2800.05 }
+        { "kind": "settlement", "trade": "1000000001", "amount": -28000500.00 }
       ]
     }
   ]

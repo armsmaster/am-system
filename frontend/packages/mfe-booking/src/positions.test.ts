@@ -8,6 +8,7 @@ import {
   columnLabel,
   compactMoney,
   defaultColumns,
+  dv01Of,
   fixed,
   groupLines,
   makeRefs,
@@ -19,6 +20,7 @@ import {
   parseSize,
   parseView,
   pickRating,
+  portfolioDv01,
   presetColumns,
   previousMonthEnd,
   previousQuarterEnd,
@@ -38,6 +40,18 @@ const [OFZ] = positions().lines as [Line];
 const REFS = makeRefs(ATTRIBUTES, SCALE);
 const { classifiers } = REFS;
 
+describe('DV01 (decision 182)', () => {
+  it('keeps the rate and the credit DV01 apart, annual and continuous', () => {
+    const view = positions();
+    const [line] = view.lines as [Line];
+    const floater = { ...line, rate_dv01: '110.00', rate_dv01_continuous: '120.00', credit_dv01: '8300.00', credit_dv01_continuous: '8400.00' };
+    expect([dv01Of(floater, 'rate', 'annual'), dv01Of(floater, 'rate', 'continuous')]).toEqual(['110.00', '120.00']);
+    expect([dv01Of(floater, 'credit', 'annual'), dv01Of(floater, 'credit', 'continuous')]).toEqual(['8300.00', '8400.00']);
+    expect([portfolioDv01(view, 'rate', 'annual'), portfolioDv01(view, 'rate', 'continuous')]).toEqual(['9780.00', '11337.00']);
+    expect([portfolioDv01(view, 'credit', 'annual'), portfolioDv01(view, 'credit', 'continuous')]).toEqual(['0.00', '0.00']);
+  });
+});
+
 describe('columns (decision 164)', () => {
   it('starts with the default set and keeps only known columns', () => {
     expect(defaultColumns(classifiers)).toContain('class:c-sector');
@@ -49,7 +63,8 @@ describe('columns (decision 164)', () => {
     expect(columnLabel('realized:quarter', classifiers)).toBe('Реализованный: с нач. кв.');
     expect(columnLabel('class:c-rank', classifiers)).toBe('Очередность');
     expect(columnLabel('class:gone', classifiers)).toBe('class:gone');
-    expect(columnLabel('dv01', classifiers)).toBe('DV01');
+    expect(columnLabel('credit_dv01', classifiers)).toBe('DV01 кредитный');
+    expect(columnLabel('nav_share', classifiers)).toBe('Доля в СЧА');
     expect(columnLabel('unknown', classifiers)).toBe('unknown');
   });
 
@@ -73,6 +88,11 @@ describe('columns (decision 164)', () => {
     expect(parseChoice('{"columns":[1],"custom":"x"}')).toEqual({ columns: null, custom: null });
     expect(parseChoice('not json')).toEqual({ columns: null, custom: null });
     expect(parseChoice(null)).toEqual({ columns: null, custom: null });
+    // Одна колонка DV01 из старой записи — две: процентный и кредитный (решение 182).
+    expect(parseChoice('{"columns":["value","dv01"],"custom":["dv01"]}')).toEqual({
+      columns: ['value', 'rate_dv01', 'credit_dv01'],
+      custom: ['rate_dv01', 'credit_dv01'],
+    });
     expect([parseSize('large'), parseSize('huge'), parseGrouping(null)]).toEqual(['large', 'normal', 'type']);
   });
 });

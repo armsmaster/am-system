@@ -278,6 +278,7 @@ def _trade(row: Any) -> Trade:
         trade_at=row.trade_at,
         trade_date=row.trade_date,
         settle_date=row.settle_date,
+        fee_on_trade_date=row.fee_on_trade_date,
     )
 
 
@@ -297,6 +298,7 @@ def _repo(row: Any, contributions: list[Contribution]) -> Repo:
         second_amount=row.second_amount,
         fee=row.fee,
         contributions=tuple(sorted(contributions, key=lambda c: (c.day, str(c.id)))),
+        fee_on_trade_date=row.fee_on_trade_date,
     )
 
 

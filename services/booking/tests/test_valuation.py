@@ -258,6 +258,16 @@ def test_fee_is_an_expense_on_the_trade_date() -> None:
     assert (monday.fees, monday.payable) == (Decimal(0), Decimal(0))
 
 
+def test_fee_paid_on_the_trade_date_is_not_payable() -> None:
+    # Решение 184: комиссия ушла деньгами в день сделки — к уплате только сумма покупки.
+    days = week(trades={BONDS: [replace(BUY, fee=Decimal("1400.50"), fee_on_trade_date=True)]})
+    balanced(days)
+    friday = days[1][BONDS].result
+    assert friday is not None
+    assert (friday.fees, friday.payable) == (Decimal("-1400.50"), Decimal("28000500.00"))
+    assert days[1][BONDS].cash - days[0][BONDS].cash == Decimal("-1400.50")
+
+
 def test_security_transfer_is_a_flow_not_a_result() -> None:
     moved = Operation(
         id=UUID(int=203),
@@ -831,6 +841,25 @@ def test_direct_ksu_repo_with_a_fee_paid_at_the_first_leg() -> None:
     assert (friday.fees, friday.payable) == (Decimal("-50.00"), Decimal("50.00"))
     assert days[4][TREASURY].cash - days[3][TREASURY].cash == Decimal("999950.00")
     assert tuesday.repo == Decimal("-397.26")
+
+
+def test_new_repo_pays_its_fee_on_the_trade_date() -> None:
+    # Решение 184: та же сделка, введённая после решения, — комиссия уходит в пятницу.
+    borrowed = repo(
+        UUID(int=304),
+        direct=True,
+        dates=(date(2026, 11, 27), date(2026, 11, 30), date(2026, 12, 1)),
+        first_amount=Decimal("1000000.00"),
+        second_amount=Decimal("1000397.26"),
+        fee=Decimal("50.00"),
+    )
+    days = week(repos={TREASURY: [replace(borrowed, fee_on_trade_date=True)]})
+    balanced(days)
+    friday = days[1][TREASURY].result
+    assert friday is not None
+    assert (friday.fees, friday.payable) == (Decimal("-50.00"), Decimal(0))
+    assert days[1][TREASURY].cash - days[0][TREASURY].cash == Decimal("-50.00")
+    assert days[4][TREASURY].cash - days[3][TREASURY].cash == Decimal("1000000.00")
 
 
 def test_repo_returned_on_the_first_day_accrues_evenly() -> None:

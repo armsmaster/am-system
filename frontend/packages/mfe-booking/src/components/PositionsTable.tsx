@@ -35,7 +35,7 @@ export interface TableContext {
 }
 
 /** Колонки только облигаций: у пая — прочерк. */
-const BOND_ONLY = new Set(['yield', 'duration', 'dv01', 'rating', 'type']);
+const BOND_ONLY = new Set(['yield', 'duration', 'rate_dv01', 'credit_dv01', 'rating', 'type']);
 const MEASURE_NOTES: Readonly<Record<Measure, string>> = { continuous: 'непрерывная', annual: 'годовая' };
 
 function isNumeric(id: string): boolean {
@@ -131,14 +131,20 @@ function Header({ id, context }: { readonly id: string; readonly context: TableC
       return <>Стоимость, ₽</>;
     case 'accrued':
       return <>НКД, ₽</>;
+    case 'nav_share':
+      return <>Доля в СЧА</>;
+    case 'assets_share':
+      return <>Доля в активах</>;
     case 'unrealized':
       return <>Нереализ., ₽</>;
     case 'yield':
       return <>Доходность{note}</>;
     case 'duration':
       return <>Дюрация{note}</>;
-    case 'dv01':
-      return <>DV01, ₽{note}</>;
+    case 'rate_dv01':
+      return <>DV01 ставки, ₽{note}</>;
+    case 'credit_dv01':
+      return <>DV01 кредитный, ₽{note}</>;
     case 'rating':
       return <>Рейтинг</>;
     case 'type':
@@ -165,13 +171,30 @@ function total(id: string, lines: readonly Line[], measure: Measure): ReactNode 
       return rubles(sum((line) => line.clean));
     case 'accrued':
       return rubles(sum((line) => line.accrued_value));
+    case 'nav_share':
+      return percent(sumShares(lines.map((line) => line.nav_share)));
+    case 'assets_share':
+      return percent(sumShares(lines.map((line) => line.assets_share)));
     case 'unrealized':
       return <Signed value={sum((line) => line.unrealized)} />;
-    case 'dv01':
-      return rubles(sum((line) => dv01Of(line, measure)));
+    case 'rate_dv01':
+      return rubles(sum((line) => dv01Of(line, 'rate', measure)));
+    case 'credit_dv01':
+      return rubles(sum((line) => dv01Of(line, 'credit', measure)));
     default:
       return null;
   }
+}
+
+/** Доля, %: «28,04%»; без оценки — прочерк. */
+function percent(value: Decimal | null): string {
+  return value === null ? '—' : `${fixed(value, 2)}%`;
+}
+
+/** Доля группы — сумма долей бумаг; без оценки у всех — прочерк. */
+function sumShares(shares: readonly (Decimal | null)[]): Decimal | null {
+  const known = shares.filter((share): share is Decimal => share !== null);
+  return known.length === 0 ? null : String(known.reduce((total, share) => total + Number(share), 0));
 }
 
 function PositionRow({
@@ -233,6 +256,10 @@ function Cell({ id, line, context }: { readonly id: string; readonly line: Line;
       return <>{rubles(line.clean)}</>;
     case 'accrued':
       return <>{rubles(line.accrued_value)}</>;
+    case 'nav_share':
+      return <>{percent(line.nav_share)}</>;
+    case 'assets_share':
+      return <>{percent(line.assets_share)}</>;
     case 'unrealized':
       return <Signed value={line.unrealized} />;
     case 'yield': {
@@ -250,8 +277,10 @@ function Cell({ id, line, context }: { readonly id: string; readonly line: Line;
       const duration = durationOf(line, measure);
       return <>{duration === null ? '—' : fixed(duration, 2)}</>;
     }
-    case 'dv01':
-      return <>{rubles(dv01Of(line, measure))}</>;
+    case 'rate_dv01':
+      return <>{rubles(dv01Of(line, 'rate', measure))}</>;
+    case 'credit_dv01':
+      return <>{rubles(dv01Of(line, 'credit', measure))}</>;
     case 'rating': {
       const rating = pickRating(line, refs);
       if (rating.kind !== 'rated') {

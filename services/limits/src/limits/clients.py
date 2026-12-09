@@ -109,6 +109,7 @@ class BookingClient(_Client):
             repo_placed=Decimal(item["repo_placed"]),
             repo_borrowed=Decimal(item["repo_borrowed"]),
             nav=Decimal(item["nav"]),
+            cash_debt=Decimal(item.get("cash_debt", "0")),
         )
 
     async def positions(self, fund_id: UUID, day: date, authorization: str) -> list[Position]:

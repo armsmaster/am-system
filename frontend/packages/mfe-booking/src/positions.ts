@@ -7,6 +7,7 @@ import type {
   IssuerAttributes,
   Line,
   Period,
+  Positions,
   RatingScale,
   RatingsOn,
 } from './api';
@@ -61,13 +62,16 @@ export const POSITION_COLUMNS: readonly ColumnOption[] = [
   { id: 'price', label: 'Цена' },
   { id: 'value', label: 'Стоимость' },
   { id: 'accrued', label: 'НКД' },
+  { id: 'nav_share', label: 'Доля в СЧА' },
+  { id: 'assets_share', label: 'Доля в активах' },
   { id: 'unrealized', label: 'Нереализованный' },
 ];
 
 export const RISK_COLUMNS: readonly ColumnOption[] = [
   { id: 'yield', label: 'Доходность / спред' },
   { id: 'duration', label: 'Дюрация' },
-  { id: 'dv01', label: 'DV01' },
+  { id: 'rate_dv01', label: 'DV01 ставки' },
+  { id: 'credit_dv01', label: 'DV01 кредитный' },
   { id: 'rating', label: 'Рейтинг' },
   { id: 'type', label: 'Тип облигации' },
 ];
@@ -117,6 +121,8 @@ export function defaultColumns(classifiers: readonly Classifier[]): string[] {
     'quantity',
     'price',
     'value',
+    'nav_share',
+    'assets_share',
     'yield',
     'result:day',
     'result:week',
@@ -145,7 +151,18 @@ export function presetColumns(preset: Exclude<Preset, 'mine'>, classifiers: read
         'realized:year',
       ];
     case 'risk':
-      return ['quantity', 'price', 'value', 'yield', 'duration', 'dv01', 'rating', ...classifiers.map(classColumn)];
+      return [
+        'quantity',
+        'price',
+        'value',
+        'assets_share',
+        'yield',
+        'duration',
+        'rate_dv01',
+        'credit_dv01',
+        'rating',
+        ...classifiers.map(classColumn),
+      ];
   }
 }
 
@@ -427,9 +444,25 @@ export function durationOf(line: Line, measure: Measure): Decimal | null {
   return measure === 'annual' ? line.duration : line.duration_continuous;
 }
 
-/** DV01 на всю позицию, ₽ за 1 бп. */
-export function dv01Of(line: Line, measure: Measure): Decimal | null {
-  return measure === 'annual' ? line.dv01 : line.dv01_continuous;
+export type Risk = 'rate' | 'credit';
+
+/**
+ * DV01 на всю позицию, ₽ за 1 бп (решение 182): rate — к ставке (фикс — по доходности,
+ * флоатер — до ближайшего купона, линкер — 0), credit — к спреду (у ОФЗ — 0).
+ */
+export function dv01Of(line: Line, risk: Risk, measure: Measure): Decimal | null {
+  if (risk === 'rate') {
+    return measure === 'annual' ? line.rate_dv01 : line.rate_dv01_continuous;
+  }
+  return measure === 'annual' ? line.credit_dv01 : line.credit_dv01_continuous;
+}
+
+/** DV01 портфеля из ответа сервиса: null — не у всех бумаг он посчитан. */
+export function portfolioDv01(view: Positions, risk: Risk, measure: Measure): Decimal | null {
+  if (risk === 'rate') {
+    return measure === 'annual' ? view.rate_dv01 : view.rate_dv01_continuous;
+  }
+  return measure === 'annual' ? view.credit_dv01 : view.credit_dv01_continuous;
 }
 
 // --- что помнит браузер -----------------------------------------------------------------
@@ -457,7 +490,9 @@ export function parseChoice(raw: string | null): ColumnChoice {
     Array.isArray(value) && value.every((item) => typeof item === 'string') ? (value as string[]) : null;
   try {
     const found = JSON.parse(raw ?? 'null') as { columns?: unknown; custom?: unknown } | null;
-    return { columns: list(found?.columns), custom: list(found?.custom) };
+    // Была одна колонка DV01 — теперь две, процентный и кредитный (решение 182).
+    const split = (ids: string[] | null) => ids?.flatMap((id) => (id === 'dv01' ? ['rate_dv01', 'credit_dv01'] : [id])) ?? null;
+    return { columns: split(list(found?.columns)), custom: split(list(found?.custom)) };
   } catch {
     return NO_CHOICE;
   }

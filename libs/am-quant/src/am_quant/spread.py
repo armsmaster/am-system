@@ -22,6 +22,7 @@ from decimal import Decimal, localcontext
 
 from am_quant.bond import ZERO, Bond, CashFlow, Coupon, Horizon, QuantError, cash_flows
 from am_quant.yields import (
+    BASIS_POINTS,
     DAYS,
     PRECISION,
     Risk,
@@ -152,6 +153,38 @@ def reset_duration(
         per_year = Decimal(frequency) if frequency else DAYS / Decimal(coupon.days)
         effective = power(ONE + rate / per_year, per_year) - ONE
         return Decimal((coupon.end - settle).days) / DAYS / (ONE + effective)
+
+
+@dataclass(frozen=True, slots=True)
+class ResetRisk:
+    """Чувствительность флоатера к ставке — только до ближайшей выплаты купона
+    (решение 182): дальше купон догонит ставку."""
+
+    modified: Decimal  # t / (1 + y), годы
+    dv01: Decimal  # ₽ на бумагу за 1 бп эффективной годовой ставки
+    continuous: Decimal  # t, годы: в непрерывном измерении модифицированная = Маколея
+    continuous_dv01: Decimal  # ₽ на бумагу за 1 бп непрерывной ставки
+
+
+def reset_risk(
+    bond: Bond, settle: date, terms: FloaterTerms, dirty: Decimal, frequency: int | None = None
+) -> ResetRisk:
+    """DV01 флоатера по ставке: дюрация до ближайшей выплаты × грязная цена / 10 000.
+
+    ``dirty`` — грязная цена бумаги в рублях. В годовых дюрация — t / (1 + y), как
+    в ``reset_duration``; в непрерывном измерении — t.
+    """
+    modified = reset_duration(bond, settle, terms, frequency)
+    coupon = next(c for c in bond.coupons if c.end > settle)
+    with localcontext() as context:
+        context.prec = PRECISION
+        years = Decimal((coupon.end - settle).days) / DAYS
+        return ResetRisk(
+            modified=modified,
+            dv01=modified * dirty / BASIS_POINTS,
+            continuous=years,
+            continuous_dv01=years * dirty / BASIS_POINTS,
+        )
 
 
 def linker_flows(

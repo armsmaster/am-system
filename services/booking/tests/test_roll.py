@@ -196,12 +196,25 @@ def test_short_lot_is_closed_by_the_next_buy() -> None:
     assert [lot.quantity for lot in fifo(lots, small)] == [-600]
 
 
-def test_fee_is_paid_on_settlement() -> None:
+def test_fee_of_an_old_trade_is_paid_on_settlement() -> None:
+    # Сделка, введённая до решения 184: комиссия уходит вместе с расчётами.
     with_fee = replace(BUY, fee=Decimal("1400.00"))
     states = roll_days(OPENING, date(2026, 11, 30), [with_fee], ofz_terms())
 
     assert states[-1].cash == Decimal("31998100.00")
     assert [m.kind for m in states[-1].movements] == [MovementKind.SETTLEMENT, MovementKind.FEE]
+
+
+def test_fee_of_a_new_trade_is_paid_on_the_trade_date() -> None:
+    # Решение 184: комиссия уходит с денег в пятницу, в день сделки; в понедельник — расчёты.
+    with_fee = replace(BUY, fee=Decimal("1400.00"), fee_on_trade_date=True)
+    states = roll_days(OPENING, date(2026, 11, 30), [with_fee], ofz_terms())
+
+    friday, monday = states[0], states[-1]
+    assert (friday.day, friday.cash) == (date(2026, 11, 27), Decimal("59998600.00"))
+    assert [(m.kind, m.cash) for m in friday.movements] == [(MovementKind.FEE, Decimal(-1400))]
+    assert [m.kind for m in monday.movements] == [MovementKind.SETTLEMENT]
+    assert monday.cash == Decimal("31998100.00")
 
 
 ISSUE = date(2026, 1, 15)

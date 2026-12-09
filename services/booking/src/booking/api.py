@@ -257,6 +257,9 @@ class TradeOut(BaseModel):
     accrued: Decimal | None
     amount: Decimal
     fee: Decimal
+    # Комиссия уходит с денег в дату сделки; False — в дату расчётов: сделка введена
+    # до решения 184.
+    fee_on_trade_date: bool = True
     trade_at: datetime
     trade_date: date
     settle_date: date
@@ -321,8 +324,19 @@ class LineOut(BaseModel):
     fees: Decimal = Decimal(0)
     result: Decimal = Decimal(0)
     flags: list[str] = []
+    # Стоимость позиции — чистая, НКД, купоны и погашение к получению; доля в СЧА
+    # и в активах портфеля, % (решение 183). Без оценки на этот день доли нет.
+    value: Decimal = Decimal(0)
+    nav_share: Decimal | None = None
+    assets_share: Decimal | None = None
     # Чувствительность (решение 107): ₽ за 1 бп на всю позицию; основание — yield | spread.
     dv01: Decimal | None = None
+    # Процентный и кредитный DV01 позиции, ₽ за 1 бп (решение 182): у фикса — оба
+    # по доходности, у флоатера — до купона и по спреду, у линкера — 0 и по спреду.
+    rate_dv01: Decimal | None = None
+    rate_dv01_continuous: Decimal | None = None
+    credit_dv01: Decimal | None = None
+    credit_dv01_continuous: Decimal | None = None
     duration: Decimal | None = None
     metrics_basis: str | None = None
     # Флоатер: модифицированная дюрация до ближайшего купона — для лимитов (design/09).
@@ -424,8 +438,18 @@ class PositionsOut(FundFigures):
     portfolios: list[PortfolioStateOut]
     lines: list[LineOut]
     result: DayResultOut | None = None  # сумма по портфелям, посчитанным на этот день
-    dv01_yield: Decimal = Decimal(0)  # облигации с фиксированным купоном
-    dv01_spread: Decimal = Decimal(0)  # все облигации: по спреду
+    # СЧА (у портфеля внутри фонда — его стоимость), активы до вычета обязательств,
+    # обязательства и плечо = активы / СЧА (решение 183).
+    nav: Decimal = Decimal(0)
+    assets: Decimal = Decimal(0)
+    liabilities: Decimal = Decimal(0)
+    leverage: Decimal | None = None
+    # Процентный и кредитный DV01 портфеля, ₽ за 1 бп — порознь (решение 182); None —
+    # у какой-то бумаги его не посчитать (справочник не сказал, ОФЗ ли она).
+    rate_dv01: Decimal | None = Decimal(0)
+    rate_dv01_continuous: Decimal | None = Decimal(0)
+    credit_dv01: Decimal | None = Decimal(0)
+    credit_dv01_continuous: Decimal | None = Decimal(0)
     repos: list[RepoOut] = []
     # Бумаги, которых в позиции уже нет: результат за периоды одной суммой.
     closed: dict[str, PeriodOut] = {}
@@ -682,6 +706,8 @@ class NavDayOut(BaseModel):
     fees_due: dict[str, dict[str, Decimal]]
     repo_placed: Decimal  # размещено в обратное РЕПО, с процентами
     repo_borrowed: Decimal  # привлечено в прямое РЕПО, с процентами
+    # Непокрытый минус по счетам; cash — сальдо всех счетов (решение 183).
+    cash_debt: Decimal = Decimal(0)
     flags: list[str]
 
 
@@ -1279,7 +1305,13 @@ async def get_positions(
     visible = await services.portfolios.visible(authorization)
     on = day or now.astimezone(MOSCOW).date()
     view = await positions(
-        session, visible, portfolio_id, on, now=now, marketdata=services.marketdata
+        session,
+        visible,
+        portfolio_id,
+        on,
+        now=now,
+        marketdata=services.marketdata,
+        refdata=services.refdata,
     )
     if view is None:
         raise NotFoundError("portfolio", portfolio_id)
@@ -1292,6 +1324,7 @@ async def get_positions(
         )
     except ServiceUnavailableError:
         neighbours = (None, None)
+    nav, assets, leverage = view.nav, view.assets, view.leverage
     return PositionsOut(
         previous_day=neighbours[0],
         next_day=neighbours[1],
@@ -1306,15 +1339,18 @@ async def get_positions(
         obligations=view.obligations,
         expenses=view.expenses,
         portfolios=[_state_out(p) for p in view.portfolios],
-        lines=[_line_out(line) for line in view.lines],
+        lines=[_line_out(line, nav, assets) for line in view.lines],
         result=None
         if not view.results
         else DayResultOut(
             **{name: view.result(name) for name in DayResultOut.model_fields if name != "flags"},
             flags=[f.value for f in view.flags],
         ),
-        dv01_yield=view.dv01("yield").quantize(Decimal("0.01")),
-        dv01_spread=view.dv01().quantize(Decimal("0.01")),
+        nav=nav,
+        assets=assets,
+        liabilities=assets - nav,
+        leverage=None if leverage is None else leverage.quantize(Decimal("0.0001")),
+        **{name: _cents(view.sensitivity(name)) for name in SENSITIVITIES},
         repos=[
             RepoOut(
                 id=line.position.id,
@@ -2119,6 +2155,7 @@ def _nav_day_out(day: NavDay) -> NavDayOut:
         fees_owed=day.fees_owed,
         repo_placed=day.repo_placed,
         repo_borrowed=day.repo_borrowed,
+        cash_debt=day.cash_debt,
         fees_today=day.fees_today,
         fees_due=day.fees_due,
         flags=[f.value for f in day.flags],
@@ -2290,7 +2327,19 @@ def _metrics_fields(line: PositionLine) -> dict[str, Any]:
     }
 
 
-def _line_out(line: PositionLine) -> LineOut:
+SENSITIVITIES = ("rate_dv01", "rate_dv01_continuous", "credit_dv01", "credit_dv01_continuous")
+
+
+def _cents(value: Decimal | None) -> Decimal | None:
+    return None if value is None else value.quantize(Decimal("0.01"))
+
+
+def _share(value: Decimal, base: Decimal) -> Decimal | None:
+    """Доля в процентах; база не больше нуля — доли нет."""
+    return (value / base * 100).quantize(Decimal("0.0001")) if base > 0 else None
+
+
+def _line_out(line: PositionLine, nav: Decimal, assets: Decimal) -> LineOut:
     average = line.average_price
     return LineOut(
         instrument_id=line.instrument_id,
@@ -2327,7 +2376,11 @@ def _line_out(line: PositionLine) -> LineOut:
         fees=line.total("fees"),
         result=line.total("result"),
         flags=[f.value for f in line.flags],
+        value=line.value,
+        nav_share=_share(line.value, nav),
+        assets_share=_share(line.value, assets),
         dv01=None if line.dv01 is None else line.dv01.quantize(Decimal("0.01")),
+        **{name: _cents(line.sensitivity(name)) for name in SENSITIVITIES},
         duration=None if line.metrics is None else line.metrics.duration,
         reset_duration=None if line.metrics is None else line.metrics.reset_duration,
         metrics_basis=None if line.metrics is None else line.metrics.basis,

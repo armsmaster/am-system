@@ -172,8 +172,15 @@ export function positions(fields: Partial<Positions> = {}): Positions {
       },
     ],
     result: dayResult(),
-    dv01_yield: '9780.00',
-    dv01_spread: '9780.00',
+    nav: '60103400.00',
+    assets: '60103400.00',
+    liabilities: '0.00',
+    leverage: '1.0000',
+    // ОФЗ: процентный DV01 по доходности, кредитного риска нет (решение 182).
+    rate_dv01: '9780.00',
+    rate_dv01_continuous: '11337.00',
+    credit_dv01: '0.00',
+    credit_dv01_continuous: '0.00',
     repos: [],
     closed: {
       week: { result: '0.00', realized: '0.00' },
@@ -219,6 +226,9 @@ export function positions(fields: Partial<Positions> = {}): Positions {
         fees: '0.00',
         result: '41700.00',
         flags: [],
+        value: '15810000.00',
+        nav_share: '26.3047',
+        assets_share: '26.3047',
         dv01: '9780.00',
         duration: '5.89',
         metrics_basis: 'yield',
@@ -231,6 +241,10 @@ export function positions(fields: Partial<Positions> = {}): Positions {
         horizon_date: '2041-05-15',
         duration_continuous: '6.82',
         dv01_continuous: '11337.00',
+        rate_dv01: '9780.00',
+        rate_dv01_continuous: '11337.00',
+        credit_dv01: '0.00',
+        credit_dv01_continuous: '0.00',
         // Результат дня по таблице методики: 27.11 +25 000, 30.11 +41 000 (продажа: +20 000
         // реализованных), 01.12 −6 300, 02.12 +41 700 (решение 164).
         periods: {
