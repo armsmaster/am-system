@@ -16,7 +16,11 @@ COPY pyproject.toml uv.lock ./
 COPY libs ./libs
 COPY services/${SERVICE} ./services/${SERVICE}
 # Версии пакетов — строго из uv.lock (--frozen).
-RUN --mount=type=cache,target=/root/.cache/uv \
+# sharing=locked: compose собирает все сервисы разом, а кэш uv общий. Без очереди
+# uv одной сборки ждёт блокировку на сборку am-common, пока другая медленно качает
+# пакеты, и падает через 5 минут. В очереди первая сборка скачивает пакеты в кэш,
+# остальные берут их оттуда — каждый пакет качается один раз.
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --no-editable --package ${SERVICE}
 
 
