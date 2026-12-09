@@ -283,61 +283,63 @@ services:
     depends_on: *service-depends
     healthcheck: *service-healthcheck
 
+  # Фронтенды — из одного frontend/Dockerfile: пакеты ставятся и собираются
+  # один раз на все образы, PACKAGE выбирает, чью папку dist отдаёт nginx.
   shell:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/shell/Dockerfile
+      args: { PACKAGE: shell }
 
   mfe-admin:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-admin/Dockerfile
+      args: { PACKAGE: mfe-admin }
 
   mfe-audit:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-audit/Dockerfile
+      args: { PACKAGE: mfe-audit }
 
   mfe-refdata:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-refdata/Dockerfile
+      args: { PACKAGE: mfe-refdata }
 
   mfe-marketdata:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-marketdata/Dockerfile
+      args: { PACKAGE: mfe-marketdata }
 
   mfe-booking:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-booking/Dockerfile
+      args: { PACKAGE: mfe-booking }
 
   mfe-reconciliation:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-reconciliation/Dockerfile
+      args: { PACKAGE: mfe-reconciliation }
 
   mfe-limits:
     restart: unless-stopped
     logging: *logging
     build:
       context: frontend
-      dockerfile: packages/mfe-limits/Dockerfile
+      args: { PACKAGE: mfe-limits }
 
   # HTTPS на ВМ: Caddy получает сертификат Let's Encrypt для DOMAIN и проксирует
   # на шлюз. Включается профилем tls (COMPOSE_PROFILES=tls в .env). Только для ВМ,
