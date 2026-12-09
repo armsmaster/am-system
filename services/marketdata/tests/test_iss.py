@@ -17,6 +17,7 @@ from marketdata.iss import (
     IssClient,
     IssError,
     bar_start,
+    checked_vwap,
     parse_candle,
     parse_daily,
     parse_snapshots,
@@ -170,6 +171,81 @@ async def test_iss_failures(handler: Any, message: str) -> None:
         await client(handler).history(
             "SU26238RMFS4", "bond", None, date(2026, 10, 26), date(2026, 10, 26)
         )
+
+
+def number(value: str | None) -> Decimal | None:
+    return None if value is None else Decimal(value)
+
+
+# (VWAP, минимум, максимум, оборот и объём) → что берём и чем кончается запись в журнал.
+VWAP_CASES: list[tuple[tuple[Any, ...], str | None, str | None]] = [
+    (("2.1515", "2.1514", "2.1515", None), "2.1515", None),
+    (("2.151", None, None, None), "2.151", None),  # без минимума и максимума не проверить
+    ((None, "2.1514", "2.1515", None), None, None),
+    # LQDT 07.12.2026: оборот 5 550 864 068,97 / объём 2 580 029 848 = 2,151473.
+    (
+        ("2.151", "2.1514", "2.1515", ("5550864068.97", "2580029848")),
+        "2.1515",
+        "VWAP ISS 2.151 вне цен сделок дня 2.1514–2.1515, взята оборот / объём 2.1515",
+    ),
+    # Облигация: оборота в штуках нет — средневзвешенную не берём.
+    (
+        ("51.809", "51.75", "51.8", None),
+        None,
+        "VWAP ISS 51.809 вне цен сделок дня 51.75–51.8, не записана",
+    ),
+    # Оборот / объём тоже вне цен сделок, объёма нет, оборота нет — не берём.
+    (("2.151", "2.1514", "2.1515", ("2000000", "1000000")), None, "не записана"),
+    (("2.151", "2.1514", "2.1515", ("0", "0")), None, "не записана"),
+    (("2.151", "2.1514", "2.1515", (None, "1000000")), None, "не записана"),
+    # Знаков — не меньше четырёх, а у цен сделок с пятью — пять.
+    (("2.17", "2.15", "2.16", ("215473", "100000")), "2.1547", "оборот / объём 2.1547"),
+    (("1.2", "1.23456", "1.2346", ("123457", "100000")), "1.23457", "оборот / объём 1.23457"),
+]
+
+
+@pytest.mark.parametrize(("given", "expected", "problem"), VWAP_CASES)
+def test_vwap_must_lie_within_the_day_trades(
+    given: tuple[Any, ...], expected: str | None, problem: str | None
+) -> None:
+    # Решение 185: средняя цена сделок не бывает ниже самой низкой и выше самой высокой.
+    vwap, low, high, turnover = given
+    pair = None if turnover is None else (number(turnover[0]), number(turnover[1]))
+
+    found, said = checked_vwap(number(vwap), number(low), number(high), pair)
+
+    assert found == number(expected)
+    if problem is None:
+        assert said is None
+    else:
+        assert said is not None
+        assert said.endswith(problem)
+
+
+def test_daily_vwap_of_lqdt_on_7_december() -> None:
+    # Настоящий случай: ISS отдала WAPRICE 2,151 при сделках дня 2,1514–2,1515.
+    row = {
+        "TRADEDATE": "2026-12-07",
+        "BOARDID": "TQBR",
+        "CLOSE": 2.1515,
+        "WAPRICE": 2.151,
+        "MARKETPRICE3": 2.1515,
+        "LOW": 2.1514,
+        "HIGH": 2.1515,
+        "VALUE": 5550864068.97,
+        "VOLUME": 2580029848,
+    }
+
+    fund = parse_daily(row, turnover=True)
+    bond = parse_daily(row)
+
+    assert fund.prices[PriceType.VWAP] == Decimal("2.1515")
+    assert fund.problems == (
+        "VWAP ISS 2.151 вне цен сделок дня 2.1514–2.1515, взята оборот / объём 2.1515",
+    )
+    assert PriceType.VWAP not in bond.prices
+    assert bond.prices[PriceType.CLOSE] == Decimal("2.1515")
+    assert bond.problems == ("VWAP ISS 2.151 вне цен сделок дня 2.1514–2.1515, не записана",)
 
 
 def test_broken_number() -> None:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -16,7 +18,7 @@ from am_common.clock import MOSCOW
 from am_common.jobs import Tally
 from am_common.testing import TokenFactory
 from marketdata.commands import refresh_instruments
-from marketdata.db import jobs
+from marketdata.db import jobs, quote
 from marketdata.rates import RateKind
 from marketdata.refdata import refdata_client
 from marketdata.repository import Repository
@@ -127,6 +129,91 @@ async def test_history_counts_loaded_and_failed_instruments(
 
     assert (failed.done, failed.failed, prefixes(failed)) == (0, 3, SECIDS)
     assert (loaded.done, loaded.failed) == (3, 0)
+
+
+def changed(
+    block: str, pick: Callable[[dict[str, Any]], bool], **values: Any
+) -> Callable[[dict[str, Any]], None]:
+    """Правка записанного ответа ISS: в строках блока, которые выбрал ``pick``, — эти значения."""
+
+    def change(payload: dict[str, Any]) -> None:
+        table = payload[block]
+        for name in values:
+            if name not in table["columns"]:
+                table["columns"].append(name)
+                for row in table["data"]:
+                    row.append(None)
+        for row in table["data"]:
+            if pick(dict(zip(table["columns"], row, strict=True))):
+                for name, value in values.items():
+                    row[table["columns"].index(name)] = value
+
+    return change
+
+
+async def vwaps(resources: Resources) -> set[Decimal]:
+    async with resources.require_database().session() as session:
+        found = await session.execute(select(quote.c.value).where(quote.c.price_type == "vwap"))
+    return {row.value for row in found}
+
+
+async def test_vwap_outside_the_day_trades_goes_to_the_journal(
+    resources: Resources, world: World
+) -> None:
+    # Решение 185: ISS отдала средневзвешенную вне цен сделок дня. У пая — оборот / объём,
+    # у облигации средневзвешенной нет; в журнале запуск — с ошибками по этим бумагам.
+    await prepared(resources)
+    world.iss_changes |= {
+        "intraday_shares.json": changed(
+            "marketdata",
+            lambda row: row["SECID"] == "LQDT",
+            WAPRICE=2.118,
+            LOW=2.1188,
+            HIGH=2.1189,
+            VALTODAY=2118840.0,
+            VOLTODAY=1000000,
+        ),
+        "intraday_bonds.json": changed(
+            "marketdata", lambda row: row["SECID"] == "SU26238RMFS4", LOW=51.75, HIGH=51.8
+        ),
+    }
+    run = Tally()
+
+    await poll_if_due(resources, refdata_client(resources), iss_client(resources), NOW, run)
+
+    assert sorted(run.errors) == [
+        "LQDT: VWAP ISS 2.118 вне цен сделок дня 2.1188–2.1189, взята оборот / объём 2.1188",
+        "SU26238RMFS4: VWAP ISS 51.809 вне цен сделок дня 51.75–51.8, не записана",
+    ]
+    assert run.done == 3
+    # Записаны средневзвешенная линкера как есть и пая — из оборота; облигации — нет.
+    assert await vwaps(resources) == {Decimal("99.81"), Decimal("2.1188")}
+
+
+async def test_daily_vwap_outside_the_day_trades_goes_to_the_journal(
+    resources: Resources, world: World
+) -> None:
+    await prepared(resources)
+    world.iss_changes["history_LQDT_0.json"] = changed(
+        "history",
+        lambda row: row["TRADEDATE"] == "2026-10-20",
+        WAPRICE=2.113,
+        LOW=2.1133,
+        HIGH=2.1134,
+        VALUE=2113300.0,
+        VOLUME=1000000,
+    )
+    run = Tally()
+
+    await load_due_history(resources, refdata_client(resources), iss_client(resources), NOW, run)
+
+    assert run.errors == [
+        "LQDT, 20.10.2026: VWAP ISS 2.113 вне цен сделок дня 2.1133–2.1134,"
+        " взята оборот / объём 2.1133"
+    ]
+    assert (run.done, run.failed) == (3, 0)
+    assert Decimal("2.1133") in await vwaps(resources)
+    assert Decimal("2.113") not in await vwaps(resources)
 
 
 async def test_rates_count_values_and_failures(resources: Resources, world: World) -> None:

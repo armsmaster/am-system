@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -56,6 +56,8 @@ class World:
         self.iss_down = False
         self.iss_empty: set[str] = set()
         self.iss_urls: list[str] = []  # запросы к ISS целиком — с параметрами
+        # Правки записанных ответов ISS по имени файла: так тест показывает сбой биржи.
+        self.iss_changes: dict[str, Callable[[dict[str, Any]], None]] = {}
         self.refdata_down = False
         self.requests: list[str] = []
         # Что ЦБ уже опубликовал, и какие периоды у него спрашивали.
@@ -193,6 +195,8 @@ class World:
         if not file.exists():
             return httpx2.Response(404)
         payload = json.loads(file.read_text(encoding="utf-8"))
+        if change := self.iss_changes.get(name):
+            change(payload)
         if "/markets/index/" in path:
             # Индексы — только за запрошенные даты: так ISS отвечает на догрузку истории назад.
             params = request.url.params

@@ -4,7 +4,8 @@
 признаваемая котировка, НКД и номинал на дату торгов. Данные дня —
 с задержкой 15 минут: bid, ask, последняя сделка, средневзвешенная,
 НКД и номинал на дату расчётов. Свечи — OHLC за час, тоже с задержкой.
-Ставки — индексы KEYRATE и RUSFAR (вопрос 76).
+Ставки — индексы KEYRATE и RUSFAR (вопрос 76). Средневзвешенную вне цен
+сделок дня не берём (решение 185).
 """
 
 from __future__ import annotations
@@ -12,8 +13,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
-from typing import Any
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, cast
 
 import httpx2
 
@@ -21,14 +22,18 @@ from am_common.clock import MOSCOW
 from marketdata.prices import PriceType
 
 MARKETS = {"bond": "bonds", "fund_share": "shares"}
-HISTORY_COLUMNS = "TRADEDATE,BOARDID,CLOSE,WAPRICE,MARKETPRICE3,ADMITTEDQUOTE,ACCINT,FACEVALUE"
+HISTORY_COLUMNS = (
+    "TRADEDATE,BOARDID,CLOSE,WAPRICE,MARKETPRICE3,ADMITTEDQUOTE,ACCINT,FACEVALUE,"
+    "LOW,HIGH,VALUE,VOLUME"
+)
 INDEX_COLUMNS = "TRADEDATE,BOARDID,CLOSE"
 SECURITIES_COLUMNS = {
     "bonds": "SECID,BOARDID,ACCRUEDINT,SETTLEDATE,FACEVALUEONSETTLEDATE",
     "shares": "SECID,BOARDID",
 }
 MARKETDATA_COLUMNS = (
-    "SECID,BOARDID,BID,OFFER,LAST,WAPRICE,NUMTRADES,TRADINGSTATUS,UPDATETIME,SYSTIME"
+    "SECID,BOARDID,BID,OFFER,LAST,WAPRICE,LOW,HIGH,VALTODAY,VOLTODAY,"
+    "NUMTRADES,TRADINGSTATUS,UPDATETIME,SYSTIME"
 )
 # Итог дня относится к концу дня по Москве: вечером он сменяет внутридневные цены.
 END_OF_DAY = time(23, 59, 59)
@@ -36,6 +41,8 @@ BATCH = 10  # бумаг в одном запросе данных дня
 CANDLE_COLUMNS = "begin,open,high,low,close,volume"
 CANDLE_PAGE = 500  # ISS отдаёт свечи страницами по 500, без курсора
 TRADING = "T"
+# Средневзвешенная из оборота — не грубее четырёх знаков после запятой.
+VWAP_PLACES = 4
 
 _DAILY_PRICES = {
     PriceType.CLOSE: "CLOSE",
@@ -57,6 +64,7 @@ class DailyRow:
     prices: dict[PriceType, Decimal] = field(default_factory=dict)
     accrued: Decimal | None = None  # на дату торгов
     face_value: Decimal | None = None  # на дату торгов
+    problems: tuple[str, ...] = ()  # что не так с данными ISS — для журнала задачи
 
     @property
     def time(self) -> datetime:
@@ -73,6 +81,7 @@ class Snapshot:
     settle_date: date | None = None
     accrued: Decimal | None = None
     face_value: Decimal | None = None
+    problems: tuple[str, ...] = ()  # что не так с данными ISS — для журнала задачи
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +147,7 @@ class IssClient:
         """Итоги дней с ``since`` по ``till``."""
         path = f"history/engines/stock/markets/{MARKETS[kind]}/securities/{secid}.json"
         return [
-            parse_daily(row)
+            parse_daily(row, turnover=kind == "fund_share")
             for row in await self._history_rows(path, since, till, HISTORY_COLUMNS)
             if board is None or row["BOARDID"] == board
         ]
@@ -220,7 +229,7 @@ class IssClient:
                     "marketdata.columns": MARKETDATA_COLUMNS,
                 },
             )
-            result += parse_snapshots(payload, boards)
+            result += parse_snapshots(payload, boards, turnover=kind == "fund_share")
         return result
 
     async def _get(self, path: str, **params: str) -> dict[str, Any]:
@@ -247,15 +256,64 @@ def rows(payload: Mapping[str, Any], block: str) -> list[dict[str, Any]]:
     return [dict(zip(columns, row, strict=True)) for row in table["data"]]
 
 
-def parse_daily(row: Mapping[str, Any]) -> DailyRow:
+def checked_vwap(
+    vwap: Decimal | None,
+    low: Decimal | None,
+    high: Decimal | None,
+    turnover: tuple[Decimal | None, Decimal | None] | None = None,
+) -> tuple[Decimal | None, str | None]:
+    """Средневзвешенная ISS, если она внутри цен сделок дня (решение 185).
+
+    Средняя цена сделок не бывает ниже самой низкой сделки и выше самой высокой.
+    Вышла — это сбой данных биржи: 07.12.2026 ISS отдала по LQDT 2,151 при сделках
+    2,1514–2,1515. Тогда берём оборот / объём, если он внутри цен сделок; ``turnover`` —
+    оборот и объём в штуках, есть только у паёв: у облигаций оборот — в рублях
+    номинала, и цены из него точно не получить. Нет — средневзвешенную не берём.
+    Второе значение — что случилось, словами для журнала задачи.
+    """
+    if vwap is None or low is None or high is None or low <= vwap <= high:
+        return vwap, None
+    problem = f"VWAP ISS {vwap} вне цен сделок дня {low}–{high}"
+    value, volume = turnover or (None, None)
+    if value is not None and volume:
+        places = max(VWAP_PLACES, _places(low), _places(high))
+        computed = (value / volume).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+        if low <= computed <= high:
+            return computed, f"{problem}, взята оборот / объём {computed}"
+    return None, f"{problem}, не записана"
+
+
+def _checked(
+    prices: dict[PriceType, Decimal],
+    row: Mapping[str, Any],
+    turnover: tuple[str, str] | None,
+) -> tuple[str, ...]:
+    """Проверяет средневзвешенную в ``prices`` по ценам сделок дня из ``row``."""
+    pair = None
+    if turnover is not None:
+        value, volume = turnover
+        pair = (_decimal(row.get(value)), _decimal(row.get(volume)))
+    vwap, problem = checked_vwap(
+        prices.pop(PriceType.VWAP, None), _price(row.get("LOW")), _price(row.get("HIGH")), pair
+    )
+    if vwap is not None:
+        prices[PriceType.VWAP] = vwap
+    return () if problem is None else (problem,)
+
+
+def parse_daily(row: Mapping[str, Any], *, turnover: bool = False) -> DailyRow:
+    """Итог дня; ``turnover`` — у бумаги оборот в штуках (пай), из него можно взять
+    средневзвешенную взамен неверной."""
     prices = {
         kind: price for kind, column in _DAILY_PRICES.items() if (price := _price(row.get(column)))
     }
+    problems = _checked(prices, row, ("VALUE", "VOLUME") if turnover else None)
     return DailyRow(
         day=date.fromisoformat(row["TRADEDATE"]),
         prices=prices,
         accrued=_decimal(row.get("ACCINT")),
         face_value=_price(row.get("FACEVALUE")),
+        problems=problems,
     )
 
 
@@ -274,7 +332,9 @@ def parse_candle(row: Mapping[str, Any]) -> Candle:
     )
 
 
-def parse_snapshots(payload: Mapping[str, Any], boards: Mapping[str, str | None]) -> list[Snapshot]:
+def parse_snapshots(
+    payload: Mapping[str, Any], boards: Mapping[str, str | None], *, turnover: bool = False
+) -> list[Snapshot]:
     def wanted(row: Mapping[str, Any]) -> bool:
         board = boards.get(row["SECID"], "")
         return row["SECID"] in boards and (board is None or row["BOARDID"] == board)
@@ -287,6 +347,7 @@ def parse_snapshots(payload: Mapping[str, Any], boards: Mapping[str, str | None]
         security = settlement.get(row["SECID"], {})
         trading = row.get("TRADINGSTATUS") == TRADING
         prices: dict[PriceType, Decimal] = {}
+        problems: tuple[str, ...] = ()
         if trading:
             prices = {
                 kind: price
@@ -299,6 +360,7 @@ def parse_snapshots(payload: Mapping[str, Any], boards: Mapping[str, str | None]
                     for kind, column in ((PriceType.LAST, "LAST"), (PriceType.VWAP, "WAPRICE"))
                     if (price := _price(row.get(column)))
                 }
+                problems = _checked(prices, row, ("VALTODAY", "VOLTODAY") if turnover else None)
         settle = security.get("SETTLEDATE")
         result.append(
             Snapshot(
@@ -308,6 +370,7 @@ def parse_snapshots(payload: Mapping[str, Any], boards: Mapping[str, str | None]
                 settle_date=date.fromisoformat(settle) if settle else None,
                 accrued=_decimal(security.get("ACCRUEDINT")),
                 face_value=_price(security.get("FACEVALUEONSETTLEDATE")),
+                problems=problems,
             )
         )
     return result
@@ -332,3 +395,8 @@ def _decimal(value: Any) -> Decimal | None:
 def _price(value: Any) -> Decimal | None:
     number = _decimal(value)
     return number if number is not None and number > 0 else None
+
+
+def _places(value: Decimal) -> int:
+    """Знаков после запятой: 2.1514 — 4, 2.15 — 2."""
+    return max(0, -cast(int, value.normalize().as_tuple().exponent))

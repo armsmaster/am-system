@@ -124,11 +124,22 @@ def rule_view(rule: Rule) -> dict[str, Any]:
 
 
 async def load_history(
-    database: Database, iss: IssClient, record: InstrumentRecord, since: date, till: date
+    database: Database,
+    iss: IssClient,
+    record: InstrumentRecord,
+    since: date,
+    till: date,
+    *,
+    run: Tally | None = None,
 ) -> date | None:
     """Итоги дней ISS: цены, НКД и номинал на дату торгов. Возвращает первый
-    загруженный день; None — ISS за период ничего не отдал."""
+    загруженный день; None — ISS за период ничего не отдал. Что не так с данными
+    ISS — в журнал задачи ``run`` (решение 185)."""
+    run = run or Tally()
     days = await iss.history(record.secid, record.kind, record.board, since, till)
+    for day in days:
+        for problem in day.problems:
+            run.error(f"{record.secid}, {day.day:%d.%m.%Y}: {problem}")
     now = moscow_now()
     async with database.session() as session, session.begin():
         repo = Repository(session)
@@ -165,13 +176,19 @@ async def load_history(
 
 
 async def poll_intraday(
-    database: Database, iss: IssClient, records: Sequence[InstrumentRecord], today: date
+    database: Database,
+    iss: IssClient,
+    records: Sequence[InstrumentRecord],
+    today: date,
+    run: Tally | None = None,
 ) -> int:
     """Данные дня ISS по всем бумагам: цены и НКД с номиналом на дату расчётов.
 
     Новые или изменившиеся НКД и номинал на дату расчётов меняют оценку сегодняшнего
     дня — одно событие на опрос: фонды с этими бумагами пересчитаются с сегодня.
+    Что не так с данными ISS — в журнал задачи ``run`` (решение 185).
     """
+    run = run or Tally()
     by_secid = {r.secid: r for r in records}
     received = 0
     for kind in ("bond", "fund_share"):
@@ -179,6 +196,9 @@ async def poll_intraday(
         if not wanted:
             continue
         snapshots = await iss.snapshots(kind, wanted)
+        for snapshot in snapshots:
+            for problem in snapshot.problems:
+                run.error(f"{snapshot.secid}: {problem}")
         now = moscow_now()
         async with database.session() as session, session.begin():
             repo = Repository(session)

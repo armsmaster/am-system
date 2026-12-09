@@ -148,7 +148,7 @@ async def load_due_history(
                 continue
         await run.begin()
         try:
-            first = await load_history(database, iss, record, since, target)
+            first = await load_history(database, iss, record, since, target, run=run)
         except (IssError, SQLAlchemyError) as exc:
             # Захват снимаем сразу: иначе следующая попытка ждала бы полчаса.
             logger.warning("ISS history for %s failed, will retry: %s", record.secid, exc)
@@ -351,7 +351,7 @@ async def poll_if_due(
     await run.begin()
     run.note = f"бумаг: {len(records)}"
     try:
-        polled, failed = await poll_intraday(database, iss, records, now.date()), 0
+        polled, failed = await poll_intraday(database, iss, records, now.date(), run), 0
     except IssError as exc:
         logger.warning("ISS intraday poll failed: %s", exc)
         polled, failed = 0, 1
