@@ -47,6 +47,9 @@ export function NavChart({ data, title }: { readonly data: ChartData; readonly t
       handleScroll: { mouseWheel: false },
       handleScale: { mouseWheel: false },
     });
+    // На оси — последнее значение каждой линии её цветом. Названия — только в легенде:
+    // название линии библиотека рисует внутри графика, левее оси, и оно закрывало
+    // последние точки всех линий.
     for (const line of data.lines) {
       const style = STYLES[line.key];
       chart
@@ -56,7 +59,6 @@ export function NavChart({ data, title }: { readonly data: ChartData; readonly t
           lineWidth: style.width,
           priceLineVisible: false,
           lastValueVisible: true,
-          title: line.label,
         })
         .setData(line.data.map((p) => ({ time: p.time as Time, value: p.value })));
     }

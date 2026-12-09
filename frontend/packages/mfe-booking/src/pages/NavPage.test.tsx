@@ -5,16 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, navHistory, refused, renderBooking, STANDARD_FILTER } from '../test/fixtures';
 
 // График рисует canvas — в jsdom его нет; что именно рисуем, проверяет NavChart.test.
-const charts = vi.hoisted(() => ({ titles: [] as string[] }));
 vi.mock('lightweight-charts', () => ({
   LineSeries: 'line',
   CrosshairMode: { Magnet: 1 },
   LineStyle: { Solid: 0, Dotted: 1, Dashed: 2 },
   createChart: () => ({
-    addSeries: (_kind: string, options: { title: string }) => {
-      charts.titles.push(options.title);
-      return { setData: () => undefined };
-    },
+    addSeries: () => ({ setData: () => undefined }),
     timeScale: () => ({ fitContent: () => undefined }),
     remove: () => undefined,
   }),
@@ -28,14 +24,16 @@ function cards(): string[] {
     .map((dt) => `${dt.textContent}: ${dt.nextElementSibling?.textContent}`);
 }
 
-function lastChart(): string[] {
-  return [...charts.titles];
+/** Линии на графике — по его легенде. */
+function chartLines(): string[] {
+  return within(screen.getByRole('list', { name: 'Линии графика' }))
+    .getAllByRole('listitem')
+    .map((item) => item.textContent ?? '');
 }
 
 describe('NavPage (decision 168)', () => {
   beforeEach(() => {
     localStorage.clear();
-    charts.titles.length = 0;
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-03T09:00:00Z'));
   });
@@ -55,7 +53,7 @@ describe('NavPage (decision 168)', () => {
       'Прогноз на 04.12.2026 · фильтр Калмана1 001,12 ₽68%: 1 000,98 – 1 001,26 · тренд 0,1050 ₽ за день начисления до комиссий · ≈ 3,83% годовых после комиссий',
     );
     expect(cards()).toEqual(['Комиссии от СЧА: 1,50% годовыхуправление 1,5']);
-    expect(lastChart()).toEqual(['Стоимость пая']);
+    expect(chartLines()).toEqual(['Стоимость пая']);
     expect(screen.queryByRole('table', { name: 'СЧА по дням' })).not.toBeInTheDocument();
   });
 
@@ -72,7 +70,7 @@ describe('NavPage (decision 168)', () => {
       'Сглаженная · Калман: 1 001,02 ₽≈ 3,83% годовых после комиссий',
       'LQDT · 1 месяц: +0,11%2,1024 ₽ · ≈ 6,95% годовых',
     ]);
-    expect(lastChart().slice(-3)).toEqual(['Стоимость пая', 'Калман', 'LQDT']);
+    expect(chartLines()).toEqual(['Стоимость пая', 'Калман', 'LQDT']);
     expect([localStorage.getItem('am.booking.nav.kalman'), localStorage.getItem('am.booking.nav.benchmark')]).toEqual([
       'true',
       'true',
@@ -80,7 +78,7 @@ describe('NavPage (decision 168)', () => {
 
     // СЧА фонда — одна линия, без сглаживания и сравнения.
     await user.click(within(screen.getByRole('group', { name: 'Показатель' })).getByRole('button', { name: 'СЧА фонда' }));
-    expect(lastChart().at(-1)).toBe('СЧА фонда');
+    expect(chartLines()).toEqual(['СЧА фонда']);
     expect(within(screen.getByRole('group', { name: 'Слои графика' })).getAllByRole('button').map((b) => b.textContent)).toEqual([
       'Таблица',
     ]);

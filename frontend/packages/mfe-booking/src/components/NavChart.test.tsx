@@ -47,10 +47,12 @@ describe('NavChart', () => {
 
     expect(screen.getByRole('img', { name: 'Стоимость пая' })).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Линии графика' })).toHaveTextContent('Стоимость паяКалман');
-    expect(charts.added.map((s) => [s.options.title, s.options.lineStyle, s.options.lastValueVisible, s.data.length])).toEqual([
-      ['Стоимость пая', 0, true, 8],
-      ['Калман', 2, true, 8],
+    expect(charts.added.map((s) => [s.options.color, s.options.lineStyle, s.options.lastValueVisible, s.data.length])).toEqual([
+      ['#2a78d6', 0, true, 8],
+      ['#7c3aed', 2, true, 8],
     ]);
+    // Названия линий — в легенде, не на графике: там они закрывали последние точки.
+    expect(charts.added.filter((s) => 'title' in s.options)).toEqual([]);
     expect(charts.added[0]!.data[0]).toEqual({ time: '2026-11-26', value: 1000 });
     const options = charts.created[0] as { localization: { priceFormatter: (v: number) => string } };
     expect(options.localization.priceFormatter(1000.954)).toBe('1000,95');
