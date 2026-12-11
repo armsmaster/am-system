@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -352,12 +352,15 @@ def _deal(line: _Line, *, negotiated: bool = False) -> Deal:
 
 
 def _repos(lines: Sequence[_Line], report: Report) -> None:
-    """Три строки одной заявки — одно РЕПО: сделка и первая часть в одну сторону
-    с одной датой расчётов, вторая часть — в обратную, позже."""
+    """За одну секунду по одной заявке может пройти несколько РЕПО."""
     orders: dict[tuple[str, str], list[_Line]] = defaultdict(list)
     for line in lines:
         orders[(line.text("Номер заявки"), line.text(HEADER))].append(line)
-    for group in orders.values():
+    for (order, moment), group in orders.items():
+        if len(group) > REPO_ROWS:
+            _split_repos(group, report, order, moment)
+            continue
+        # Для одиночной сделки, как и раньше, номера могут идти с пропусками.
         group.sort(key=lambda item: (len(item.text("Номер сделки")), item.text("Номер сделки")))
         try:
             report.repos.append(_repo(group))
@@ -366,6 +369,64 @@ def _repos(lines: Sequence[_Line], report: Report) -> None:
                 Problem(item.index, item.text("Номер сделки"), "bad_repo", f"РЕПО: {exc}.", "repo")
                 for item in group
             ]
+
+
+def _split_repos(group: Sequence[_Line], report: Report, order: str, moment: str) -> None:
+    """Ищем каждую тройку N, N+1, N+2 независимо: пропуск не сдвигает остальные."""
+    numbered: dict[int, list[_Line]] = defaultdict(list)
+    for line in group:
+        raw = line.text("Номер сделки")
+        try:
+            number = int(raw)
+        except ValueError:
+            continue
+        if raw.isdecimal():
+            numbered[number].append(line)
+    unique = {n: rows[0] for n, rows in numbered.items() if len(rows) == 1}
+
+    candidates: list[tuple[RepoDeal, tuple[_Line, _Line, _Line]]] = []
+    for n, main in sorted(unique.items()):
+        if n + 1 not in unique or n + 2 not in unique:
+            continue
+        triple = main, unique[n + 1], unique[n + 2]
+        try:
+            if _matching_parts(*triple):
+                candidates.append((_repo(triple), triple))
+        except ValueError:
+            # Соседние номера могут относиться к разным исполнениям.
+            continue
+
+    # Если строка подходит к двум сделкам, не выбираем одну из них по порядку обхода.
+    uses = Counter(row.index for _, triple in candidates for row in triple)
+    accepted: set[int] = set()
+    for repo, triple in candidates:
+        if all(uses[row.index] == 1 for row in triple):
+            report.repos.append(repo)
+            accepted.update(row.index for row in triple)
+
+    message = (
+        f"РЕПО по заявке {order} от {moment}: не удалось однозначно связать сделку "
+        "и две части. Проверьте три последовательных номера, условия и даты расчётов."
+    )
+    report.problems.extend(
+        Problem(row.index, row.text("Номер сделки"), "bad_repo", message, "repo")
+        for row in group
+        if row.index not in accepted
+    )
+
+
+def _matching_parts(main: _Line, first: _Line, second: _Line) -> bool:
+    """N+1 — первая часть. Направление и дату второй части проверяет _repo."""
+    if first.side() != main.side() or first.day("Дата расчётов") != main.day("Дата расчётов"):
+        return False
+    code = main.text("Код бумаги")
+    if not code or code != first.text("Код бумаги") or code != second.text("Код бумаги"):
+        return False
+    for column in ("Кол-во", "Сумма РЕПО", "Ставка РЕПО"):
+        values = [row.number(column) for row in (main, first, second)]
+        if not all(value.is_finite() for value in values) or len(set(values)) != 1:
+            return False
+    return True
 
 
 def _repo(group: Sequence[_Line]) -> RepoDeal:

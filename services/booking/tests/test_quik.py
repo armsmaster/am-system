@@ -223,6 +223,33 @@ async def test_check_then_load(admin: Api, trader: Api, resources: Resources, wo
     assert outcome(rps_rate)[11] == ("18100000501", "amended", "213.82")
 
 
+async def test_multiple_repo_executions_are_idempotent(trader: Api, resources: Resources) -> None:
+    # Два одинаковых исполнения в одну секунду. В отчёте второе выше первого.
+    table = REPORT[REPORT.rindex(b"<TABLE", 0, REPORT.index(b"18100000201")) :]
+    header = table[: table.index(b"</TR>") + len(b"</TR>")]
+    start = table.rindex(b"<TR>", 0, table.index(b"18100000201"))
+    end = table.index(b"</TR>", table.index(b"18100000203")) + len(b"</TR>")
+    first = second = table[start:end]
+    for number in range(18100000201, 18100000204):
+        second = second.replace(str(number).encode(), str(number + 3).encode())
+    body = upload(header + second + first + b"</TBODY></TABLE>", repo_rate="0.5")
+    checked = trader.ok("POST", "/imports/quik", body)
+    assert outcome(checked) == [
+        ("18100000204", "created", "315.07"),
+        ("18100000201", "created", "315.07"),
+    ]
+    assert await trades_in_db(resources) == 0
+
+    loaded = trader.ok("POST", "/imports/quik", body | {"apply": True})
+    assert outcome(loaded) == outcome(checked)
+    again = trader.ok("POST", "/imports/quik", body | {"apply": True})
+    assert outcome(again) == [
+        ("18100000204", "unchanged", "315.07"),
+        ("18100000201", "unchanged", "315.07"),
+    ]
+    assert await trades_in_db(resources) == 2
+
+
 async def test_confirmed_trade_and_closed_day(
     admin: Api, trader: Api, ops: Api, resources: Resources, world: World
 ) -> None:
